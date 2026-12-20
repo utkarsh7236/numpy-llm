@@ -1,0 +1,257 @@
+"""A character-level decoder with one attention head and explicit derivatives."""
+
+from pathlib import Path
+import numpy as np
+
+seed = 7236
+context_length = 10
+embedding_dim = 64
+hidden_dim = 128
+batch_size = 8
+learning_rate = 0.002
+n_iterations = 5_000
+eval_interval = 50
+temperature = 0.3
+text_file = None  # Defaults to sample.txt beside this script. Set a UTF-8 path to override.
+
+
+def encode(text, stoi):
+    """Convert characters to indices without silently dropping unknowns."""
+    unknown = sorted(set(text) - stoi.keys())
+    if unknown:
+        raise ValueError(f"Characters outside the vocabulary: {unknown!r}")
+    return np.array([stoi[c] for c in text], dtype=int)
+
+
+def decode(tokens, chars):
+    return ''.join(chars[i] for i in tokens)
+
+
+def get_batch(data, rng):
+    """Draw windows of T + 1 characters from one split only."""
+    starts = rng.integers(len(data) - context_length, size=batch_size)
+    windows = data[starts[:, None] + np.arange(context_length + 1)]
+    return windows[:, :-1], windows[:, 1:]
+
+
+def initialize_parameters(rng, vocab_size, T, d, h):
+    """Initialize embeddings and scale linear maps by inverse sqrt(fan-in)."""
+    def matrix(m, n):
+        return rng.standard_normal((m, n)) / np.sqrt(m)
+
+    return dict(E=rng.normal(0, 0.2, (vocab_size, d)),
+                P=rng.normal(0, 0.02, (T, d)),
+                W_q=matrix(d, d), W_k=matrix(d, d), W_v=matrix(d, d),
+                W_o=matrix(d, d), W_1=matrix(d, h), W_2=matrix(h, d),
+                W_out=matrix(d, vocab_size))
+
+
+def softmax(x):
+    z = np.exp(x - x.max(axis=-1, keepdims=True))
+    return z / z.sum(axis=-1, keepdims=True)
+
+
+def forward(tokens, p):
+    """Return logits and intermediate arrays needed for the chain rule.
+
+    Parameters
+    ----------
+    tokens : integer array, shape (B, T)
+        Each row is a sequence ordered from past to future.
+    p : dict
+        Embeddings and weight matrices.
+    """
+    T = tokens.shape[1]
+    x = p['E'][tokens] + p['P'][:T]  # (B, T, d)
+    q = x @ p['W_q']
+    k = x @ p['W_k']
+    v = x @ p['W_v']
+
+    scores = q @ k.swapaxes(1, 2) / np.sqrt(q.shape[-1])  # (B, T, T)
+    mask = np.triu(np.full((T, T), -np.inf), k=1)
+    a = softmax(scores + mask)
+    u = a @ v
+    h = x + u @ p['W_o']
+
+    z = np.tanh(h @ p['W_1'])
+    f = h + z @ p['W_2']
+    logits = f @ p['W_out']  # (B, T, vocabulary)
+    return logits, (tokens, x, q, k, v, a, u, h, z, f)
+
+
+def cross_entropy(logits, y):
+    """Return mean negative log probability and its derivative w.r.t. logits."""
+    s = logits.reshape(-1, logits.shape[-1])
+    s = s - s.max(axis=1, keepdims=True) 
+    target = np.arange(y.size), y.ravel()
+    # Compute log probabilities before exponentiating to avoid log(0).
+    log_probs = s - np.log(np.exp(s).sum(axis=1, keepdims=True))
+    loss = -log_probs[target].mean()
+    ds = np.exp(log_probs)
+    ds[target] -= 1  # softmax minus one-hot targets
+    return loss, ds.reshape(logits.shape) / y.size
+
+
+def backward(dlogits, cache, p):
+    """Propagate the mean loss gradient back through both residual branches."""
+    tokens, x, q, k, v, a, u, h, z, f = cache
+    grads = {}
+
+    def outer_sum(left, right):
+        # Sum outer products over all batch and time indices.
+        return left.reshape(-1, left.shape[-1]).T @ right.reshape(-1, right.shape[-1])
+
+    grads['W_out'] = outer_sum(f, dlogits)
+    df = dlogits @ p['W_out'].T
+    grads['W_2'] = outer_sum(z, df)
+    dz_in = (df @ p['W_2'].T) * (1 - z**2)
+    grads['W_1'] = outer_sum(h, dz_in)
+    dh = df + dz_in @ p['W_1'].T
+
+    grads['W_o'] = outer_sum(u, dh)
+    du = dh @ p['W_o'].T
+    da = du @ v.swapaxes(1, 2)
+    dv = a.swapaxes(1, 2) @ du
+    # Each softmax row has Jacobian diag(a) - a a^T. Masked entries stay zero.
+    ds = a * (da - (da * a).sum(axis=-1, keepdims=True))
+    ds /= np.sqrt(q.shape[-1])
+    dq = ds @ k
+    dk = ds.swapaxes(1, 2) @ q
+
+    dx = dh.copy()  # Identity path through the first residual connection.
+    for name, derivative in [('W_q', dq), ('W_k', dk), ('W_v', dv)]:
+        grads[name] = outer_sum(x, derivative)
+        dx += derivative @ p[name].T
+
+    grads['E'] = np.zeros_like(p['E'])
+    np.add.at(grads['E'], tokens, dx)  # Repeated indices must accumulate.
+    grads['P'] = np.zeros_like(p['P'])
+    grads['P'][:tokens.shape[1]] = dx.sum(axis=0)
+    return grads
+
+
+def adam(p, grads, m, v, step):
+    """Update parameters in place. Bias correction assumes steps start at 1."""
+    beta1, beta2 = 0.9, 0.999
+    for name, g in grads.items():
+        m[name] = beta1 * m[name] + (1 - beta1) * g
+        v[name] = beta2 * v[name] + (1 - beta2) * g**2
+        m_hat = m[name] / (1 - beta1**step)
+        v_hat = v[name] / (1 - beta2**step)
+        p[name] -= learning_rate * m_hat / (np.sqrt(v_hat) + 1e-8)
+        if not np.isfinite(p[name]).all():
+            raise FloatingPointError(f"Nonfinite values in {name}")
+
+
+def gradient_check():
+    """Compare every derivative on a tiny repeated-character batch."""
+    p = initialize_parameters(np.random.default_rng(7), 4, 4, 3, 5)
+    tokens = np.array([[0, 1, 0, 2], [3, 2, 1, 1]])
+    y = np.array([[1, 0, 2, 3], [2, 1, 1, 0]])
+    logits, cache = forward(tokens, p)
+    grads = backward(cross_entropy(logits, y)[1], cache, p)
+    eps = 1e-5
+    for name, w in p.items():
+        numeric = np.empty_like(w)
+        for i in np.ndindex(w.shape):
+            original = w[i]
+            w[i] = original + eps
+            plus = cross_entropy(forward(tokens, p)[0], y)[0]
+            w[i] = original - eps
+            minus = cross_entropy(forward(tokens, p)[0], y)[0]
+            w[i] = original
+            numeric[i] = (plus - minus) / (2 * eps)
+        g = grads[name]
+        error = np.linalg.norm(g - numeric) / (np.linalg.norm(g) + np.linalg.norm(numeric))
+        print(f'{name:5} relative gradient error {error:.3e}')
+        if not (error < 1e-5 and np.linalg.norm(g) > 0):
+            raise ArithmeticError(f'Gradient check failed for {name}')
+
+    for t in range(1, tokens.shape[1]):
+        changed = tokens.copy()
+        changed[:, t:] = (changed[:, t:] + 1) % 4
+        np.testing.assert_allclose(forward(changed, p)[0][:, :t], logits[:, :t],
+                                   atol=1e-12, rtol=0)
+    print('Causality check passed')
+
+
+def train(text):
+    chars = sorted(set(text))
+    stoi = {c: i for i, c in enumerate(chars)}
+    data = encode(text, stoi)
+    split = int(0.9 * len(data))
+    train_data, val_data = data[:split], data[split:]
+    if min(len(train_data), len(val_data)) <= context_length:
+        raise ValueError("Each split needs at least context_length + 1 characters.")
+
+    rng = np.random.default_rng(seed)
+    p = initialize_parameters(rng, len(chars), context_length, embedding_dim, hidden_dim)
+    print('Trainable parameters:', sum(w.size for w in p.values()))
+    fixed = [get_batch(part, rng) for part in (train_data, val_data)]
+    m = {name: np.zeros_like(w) for name, w in p.items()}
+    v = {name: np.zeros_like(w) for name, w in p.items()}
+    best_loss = np.inf
+    history = []
+    print(' step    train    valid   valid perplexity')
+    for step in range(n_iterations + 1):
+        if step % eval_interval == 0 or step == n_iterations:
+            tr, val = [cross_entropy(forward(x, p)[0], y)[0] for x, y in fixed]
+            if val < best_loss:
+                best_loss, best_step = val, step
+                best = {name: w.copy() for name, w in p.items()}
+            history.append((step, tr, val))
+            print(f'{step:5}  {tr:7.4f}  {val:7.4f}  {np.exp(val):8.2f}')
+        if step == n_iterations:
+            break
+        x, y = get_batch(train_data, rng)
+        logits, cache = forward(x, p)
+        loss, dlogits = cross_entropy(logits, y)
+        grads = backward(dlogits, cache, p)
+        if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
+            raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
+        adam(p, grads, m, v, step + 1)
+    print(f'Lowest validation loss at step {best_step}: {best_loss:.4f}')
+    return best, stoi, chars, np.array(history)
+
+
+def generate(prompt, n_tokens=200, temperature=temperature):
+    """Sample from the trained model using only the most recent context."""
+    if not prompt or temperature <= 0:
+        raise ValueError('Provide a nonempty prompt and positive temperature.')
+    tokens = encode(prompt, stoi).tolist()
+    for _ in range(n_tokens):
+        x = np.array([tokens[-context_length:]])
+        logits, _ = forward(x, params)
+        probs = softmax(logits[0, -1] / temperature)
+        tokens.append(sample_rng.choice(len(chars), p=probs))
+    return decode(tokens, chars)
+
+
+if __name__ == '__main__':
+    import matplotlib.pyplot as plt
+
+    gradient_check()
+    path = Path(__file__).with_name('sample.txt') if text_file is None else Path(text_file)
+    text = path.read_text(encoding='utf-8')
+    params, stoi, chars, history = train(text)
+    sample_rng = np.random.default_rng(seed + 1)
+    prompts = ['The observation of gravitational waves', 'Spectral sirens', 'Hubble parameter']
+    if text_file is not None:
+        prompts = [text[i:i+12] for i in (0, len(text)//3, 2*len(text)//3)]
+    samples = []
+    for prompt, temp in zip(prompts, [temperature, 0.8, 1.2]):
+        samples.append(f'Temperature {temp}\n{generate(prompt, temperature=temp)}')
+    results = '\n\n'.join(samples)
+    print(results)
+    Path('results.txt').write_text(results + '\n', encoding='utf-8')
+
+    plt.plot(history[:, 0], history[:, 1], label='Training')
+    plt.plot(history[:, 0], history[:, 2], label='Validation')
+    plt.xlabel('Gradient steps')
+    plt.ylabel('Cross-entropy (nats per character)')
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig('loss.png')
+    if plt.get_backend().lower() != "agg":
+        plt.show()
+

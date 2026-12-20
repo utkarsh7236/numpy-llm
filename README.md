@@ -1,2 +1,3 @@
 # numpy-llm
-Creating a large language model from scratch using only numpy (so I can test my understanding) 
+
+A more complex version of [small-language-model](https://github.com/utkarsh7236/small-language-model).

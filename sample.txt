@@ -1,0 +1,329 @@
+Spectral siren measurements of the Hubble constant rely on correlations between observed detector-frame masses and luminosity distances. Features in the source-frame mass distribution can induce these correlations. It is crucial, then, to understand (i) which features in the source-frame mass distribution are robust against model (re)parametrization, (ii) which features carry the most information about the Hubble constant, and (iii) whether distinct features independently correlate with cosmological parameters. We study these questions using real gravitational-wave observations from the LIGO-Virgo-KAGRA Collaborations' third observing run. Although constraints on the Hubble constant are weak, we find that current data reveals several prominent features in the mass distribution, including peaks in the binary black hole source-frame mass distribution near approximately 9 solar masses and approximately 32 solar masses and a roll-off at masses above approximately 46 solar masses. For the first time using real data, we show that all of these features carry cosmological information and that the peak near approximately 32 solar masses consistently correlates with the Hubble constant most strongly. Introducing model-independent summary statistics, we show that these statistics independently correlate with the Hubble constant, exactly what is required to limit systematics within future spectral siren measurements from the (expected) astrophysical evolution of the mass distribution.
+
+The observation of gravitational waves (GWs) from compact binary coalescences (CBCs) observed with the advanced LIGO, Virgo, and KAGRA (LVK) detectors provide a new window onto many astrophysical and cosmological phenomena. Many authors have proposed various methods to use CBCs as tracers of the Hubble relation. While the specific approaches vary, they all involve obtaining simultaneous estimates of both the luminosity distance and redshift for a set of sources. These estimates are then used to fit the Hubble relation the Hubble relation, allowing us to extract key cosmological parameters.
+
+Several electromagnetic (EM) approaches operate in this way; these include Hubble's original observations, recent catalogues of cepheids, the tip of the red-giant branch and the J-region asymptotic giant branch. Often, with EM measurements, it is possible to precisely measure redshift, but more difficult to estimate luminosity distance. Indeed, much of the discussion in the literature focuses on different ways to calibrate the local distance ladder and thereby improve estimates of luminosity distance.
+
+Conversely, GW observations of CBCs can directly constrain luminosity distance independently of the distance ladder and without relying on other observations. However, it is much more difficult to reliably estimate z for GW sources. In General Relativity (GR), vacuum solutions to the Einstein field equations do not automatically contain a fixed scale (like the known rest-frame frequencies of atomic and molecular lines in EM observations) that can be used to measure redshift. As such, it is relatively easy to measure luminosity distance with GW observations, and many approaches in GW cosmology focus on different ways of obtaining estimates of redshift.
+
+Several of the most common approaches rely on EM data to obtain redshift. Bright sirens use observations of EM counterparts for individual events to measure redshift through an association with a host galaxy. Dark sirens instead do not rely on the identification of an EM counterpart for individual events but rather probabilistically associate CBCs with catalogues of potential host galaxies. In both cases, EM observations effectively serve as a separate source of information about redshift for individual events.
+
+However, by considering a catalogue of CBCs, information about redshift can be inferred from GW data alone. That is, GW cosmology does not need to rely on EM data. Several approaches have been proposed. In general, they rely on identifying an observable feature of individual CBC systems that correlates with the source-frame mass. Joint constraints on detector-frame mass and source-frame mass thereby provide an estimate for redshift.
+
+We focus on spectral sirens, in which features in the distribution of source-frame masses inferred from a catalogue of CBCs provide additional information about source-frame mass for individual events. This approach has been studied in several contexts, including for binary neutron star (BNS) and binary black hole (BBH) systems with current and proposed GW detectors.
+
+Typically, authors assume the presence of a feature in the source-frame mass distribution, like a narrow peak or a rapid fall-off, which then induces a tell-tale pattern in the joint distribution of detector-frame masses and luminosity distance.
+
+The efficacy of spectral sirens has been simulated by many authors, but several questions remain. While the method may work in simulated universes, we wish to study its prospects with real observations.
+
+Since a potential weakness of spectral sirens is the unknown astrophysical evolution of the source-frame mass with time, the last point is of particular interest. That is, if the distribution of source-frame mass is not independent of redshift, then correlations between detector-frame mass and redshift may not be due to the universe's expansion, but instead simply associated with stellar astrophysics (e.g., changes in binary evolution). However, if the source-frame mass distribution contains multiple features across mass scales, it is improbable that the same astrophysical processes would affect all of them identically, whereas cosmological effects would. Put differently, stellar evolution operates differently at different mass scales but cosmology redshifts all GWs in the same way. Therefore, if multiple features in the source-frame mass distribution separately correlate with the Hubble constant, then it is likely we will be able to break the degeneracy between astrophysical evolution of the source-frame mass distribution and the Hubble relation. Our work shows that the source-frame mass distribution inferred from real (observed) GW data has multiple such features.
+
+We identify which parameters correlate most strongly with the Hubble constant, explore which types of behaviours lead to stronger correlations, and introduce several model-independent summary statistics. Interestingly, the summary statistics can encode cosmological information even better than individual model parameters. We show that current data supports the presence of local overdensities ("peaks") in the source-frame mass distribution near approximately 9 solar masses and approximately 32 solar masses along with a "roll-off" near approximately 46 solar masses and that all of these features correlate with the Hubble constant. We show that their correlations are predominantly driven by their independent correlations with the Hubble constant which is essential for a robust spectral siren constraint.
+
+We construct a hierarchical model and use 63 confidently detected CBCs from the LVK's third observing run (O3) to simultaneously infer the component mass distribution and cosmological parameters. We assume CBCs follow an inhomogeneous Poisson process, marginalizing over the overall rate of mergers.
+
+We only use events from O3 because real search sensitivity estimates are not available for other observing runs, and O3 contains the vast majority of the publicly available surveyed volume-time (and detected events).
+
+Additionally, we consider events across the entire mass spectrum, including BNS, neutron star-black hole (NSBH), and BBH coalescences. Previous analyses have focused only on BBHs, applying ad hoc cuts based on the secondary mass inferred assuming a reference cosmology. De facto, they assume neutron stars (NSs) are uninformative a priori.
+
+For our cosmological model, we assume flat Lambda cold dark matter. We fit for the Hubble constant and the present-day matter density.
+
+Within our analysis, the distribution of compact binaries is of primary importance. We focus on the source-frame mass distribution, making simple assumptions for the spin and redshift distributions.
+
+Specifically, we consider up to two Gaussian peaks and two Butterworth notch filters. These features give the mass model considerable flexibility while still providing convenient ways to downselect or "turn off" specific features.
+
+We include this model to make comparisons with previous results and to provide a baseline for how much cosmological information is contained in a source-frame mass distribution that does not have any pronounced peaks.
+
+Additionally, while our implementation includes additional features as multiplicative factors, it is common to include such features as additional components in a mixture model. While these models are not exactly equivalent, both approaches produce similar behaviour.
+
+We introduce two models that try to capture this behaviour.
+
+For each mass model, we sample from the joint posterior distribution for both the parameters describing the mass distribution and the Hubble relation.
+
+Generally, we find posteriors with the expected behaviour that are consistent with previous results. All models prefer a dip between 3.0 solar masses-6.4 solar masses. All models also consistently find that the power-law steepens at higher masses through a roll-off above 46 solar masses. Finally, all models that can support a local maximum near approximately 32 solar masses find one a posteriori.
+
+We report their median values along with their 90% symmetric credible region.
+
+Additionally, there are qualitative similarities in the marginal posteriors for the Hubble constant. Interestingly, the posterior obtained with DoubleDip has a local maximum near the values reported by the Planck and SH0ES collaborations. However, the posterior is very wide and remains consistent with the other mass models.
+
+It is clear, then, that current catalogues of CBCs are not competitive with other estimates of the Hubble constant. However, it is also clear that some cosmological information is encoded within the inference. We now examine exactly how information about the Hubble constant manifests through correlations with different features in the source-frame mass distribution.
+
+Our mass models support a wide range of features, including peaks, notches, and roll-offs. Upon first inspection, it may not be immediately clear which of these features would be most useful when attempting to infer the Hubble relation.
+
+We currently expect high-mass (BBH) features to carry more cosmological information than BNS masses. This is because BBH mergers are detectable to much larger redshifts that BNS. As such, more BBHs are detected within current catalogues, and cosmological effects are more apparent within BBHs.
+
+As we will see, it quickly becomes apparent that relying on specific parameters of individual models may be difficult to scale, as models with different parametrizations can nevertheless capture the same behaviour. These statistics can be extended to any mass model, even those without concise functional forms.
+
+Even if the true mass distribution does not have any peaks, like PDB, the roll-off at high masses still carries cosmological information. That is, we do not need a peak to constrain the Hubble relation.
+
+As such, while the presence of a peak is not necessary for spectral siren cosmology, it is helpful.
+
+Interestingly, DoubleDip does have a few parameters that moderately correlate with the Hubble constant.
+
+So far, our analysis has focused on specific parameters in individual models. However, this may not generalize well, particularly for models that do not have concise parametric representations. Instead, we now characterize general features in the mass distribution with model-independent summary statistics and then consider their correlations with the Hubble constant.
+
+We introduce several such statistics. However, we believe they nevertheless capture important behaviour and can be generalized to the joint distribution straightforwardly, particularly as GW catalogues seem to suggest a relatively strong preference for equal-mass binaries within the astrophysical distribution.
+
+The precise behaviour of these statistics depends somewhat on the integration bounds, which can complicate their interpretation. We do not expect our correlations between these statistics and the Hubble constant to greatly change with different integral bounds and have confirmed that changing them does not alter our conclusions.
+
+At first glance, this may be surprising, as one might expect individual model parameters to trace features in the mass distribution better than ad hoc summary statistics.
+
+A degeneracy between parameter A and parameter B may weaken their individual correlations with the Hubble constant.
+
+High-mass binaries are detected at larger distances (and redshifts), meaning that they can have a larger cosmological imprint on their detector-frame masses. We also tend to detect more of them. However, the properties of the features themselves also play a role. Furthermore, even though systems from the low-mass feature have a smaller detection horizon, the peak near approximately 9 solar masses may correlate with the Hubble constant nearly as well as the peak near approximately 32 solar masses because it is sharper.
+
+Finally, we again note that, while peaks are helpful for cosmological constraints, they are not necessary.
+
+This would appear to be great news for spectral siren cosmology, as one of the main advantages of the method is that multiple features in the mass distribution can be used to constrain the Hubble relation at the same time.
+
+However, it is not immediately clear whether these features independently correlate with the Hubble constant. Conditioning the posterior on the observed catalogue can easily introduce correlations like this. In this way, information about the Hubble constant could pass from one feature to another.
+
+Even then, the correlation from the separate dependence on the Hubble constant is almost as large as all other factors combined.
+
+We leave such studies for future work.
+
+We have shown that the observed mass distribution, as inferred with CBCs at all mass scales from O3, appears to contain multiple features that separately correlate strongly with the Hubble constant. Future analysis can use this work to further improve spectral siren constraints. However, we make several simplifying assumptions in our analysis that may require further study.
+
+They found that current data slightly favours our model choice. and examined different pairing functions with earlier GW catalogues; both found that our pairing function is a reasonable description of the data.
+
+In general, model misspecification of this kind is a persistent concern in any inference that assumes a specific functional form for the mass distribution. shows that mass model choices may bias the Hubble constant measurements. We believe our parametric models provide a reasonable fit to the current GW catalogue, particularly for BBH masses where a strong preference for equal-mass binaries has been observed. Recent non-parametric mass models also show that the source-frame mass distribution we use is realistic and matches the observed data. What's more, just as models with peaks may be better able to constrain the Hubble constant than models without peaks, models with more complicated pairing functions (that depend on scales in the source frame) should only improve the ability of spectral sirens to constrain the Hubble constant. In this respect, our assumption may in fact be conservative.
+
+In addition to our mass distribution, our analysis makes several assumptions about the behaviour of the distribution of merging binaries with redshift. However, additional work is warranted to show that this is indeed the case.
+
+In reality, this almost certainly is not the case. It is known that metallicity correlates with redshift and, therefore, stars that form earlier in the universe form in more metal-poor environments. We expect the metallicity of the formation environment to impact the masses of the stellar remnants left behind. Additionally, multiple separate formation channels may have been active during different epochs of cosmic history. If these formation channels preferentially produce different types of binaries, then, again, the source-frame mass distribution may depend on redshift. Given that the location and shapes of features in the source-frame mass distribution may shift with redshift, some authors have raised the reasonable concern that this astrophysical evolution could be confused with cosmological redshift. Both could manifest as a dependence of the detector-frame mass distribution on the luminosity distance.
+
+While our assumption that the source-frame mass distribution is independent of redshift does not allow us to directly address this concern, we do provide evidence that it may not be a showstopper. Specifically, while we may expect the source-frame mass distribution to evolve, we do not expect it to evolve in the same way at all mass scales. However, a cosmological redshift will affect all mass scales in the same way.
+
+This is similar to how redshifts observed for both atomic and molecular transition lines are evidence for cosmological redshift rather than a conspiracy of changes in the underlying physics for each set of lines. It is more parsimonious to infer cosmological redshift than to contrive a model that changes the mass of both the electron and the proton simultaneously to mimic the observed behaviour.
+
+So far, the features we identified are within the BBH portion of the mass distribution. However, it is expected that the larger detection rate of BNS with next-generation GW detectors will eventually drive spectral siren constraints. BNS and NSBH will also provide other tracers of the Hubble relation, as tidal effects in the GW waveform will not redshift and can be used as an alternate measurement of the source-frame masses. In general, any binary property that does not redshift but is correlated with the source-frame masses, like NS maximum mass or component spins, could be used in this way. However, it is difficult to measure tides and spins in the current catalogue of CBCs, so it is not clear how much of a near-term improvement these additional features could provide. While we leave further investigations to future work, we note that additional information of this type should only improve our ability to measure the Hubble constant from GW catalogues without electromagnetic counterparts: the more independent features, the easier it is to disentangle astrophysical evolution from cosmology.
+
+Our results show that it is, in fact, quite difficult to completely remove cosmological information from the observed distribution of CBC properties. When we condition our hierarchical model on observed data, any features in the source-frame mass distribution, such as dips, gaps, peaks, and roll-offs, correlate with the Hubble constant (and the full Hubble relation). We identify several robust, model-independent features and show that they correlate strongly with the Hubble constant across a range of models. We also show that these features correlate with the Hubble constant independently, which is the best-case scenario for spectral siren measurements. Looking ahead, even in the presence of redshift evolution in the source-frame mass distribution, current data suggests we live in a universe in which spectral sirens can provide an accurate estimate of the Hubble constant.
+
+We focus on multiplicative filters that can either add a peak or remove a notch based on the sign of their amplitude parameter. However, it is also common to add a peak as an additional component within a mixture model.
+
+This suggests that, as expected, a model's behaviour does not strongly depend on the precise implementation of additional peaks, and analysts should choose whichever implementation is easiest to control. However, it may be necessary (and expensive!) to numerically normalize each mixture model component within each likelihood evaluation to obtain interpretable mixing fractions.
+
+We define the population model as a product of distributions over the binary's source-frame component masses, component spins, and redshift.
+
+It is not clear whether such a discontinuity is appropriate, but it is not thought to affect our conclusions.
+
+We then extend this model to include multiple peaks and dips.
+
+DoubleDip extends PDB by adding another notch filter at high masses.
+
+We assume both components' spins are independently and identically distributed uniformly in magnitude and isotropically in orientation.
+
+The rest of our redshift model implicitly depends on the flat Lambda cold dark matter cosmology assumed through the comoving volume.
+
+
+The nature of the compact objects within the supposed "lower mass gap" remains uncertain. Observations of GW190814 and GW230529 highlight the challenges gravitational waves face in distinguishing neutron stars from black holes. Interpreting these systems is especially difficult because classifications depend simultaneously on measurement noise, compact binary population models, and equation of state (EOS) constraints on the maximum neutron star mass. We analyze 66 confident events from GWTC-3 to quantify how the probability of a component being a neutron star, the neutron star probability, varies across the population. The effects are substantial, the dominant drivers of classification are the pairing preferences of neutron stars with other compact objects, and the neutron star spin distributions. The data reveals that the neutron star probability varies between 1% - 67% for GW230529's primary and between 51% - 100% for GW190425's primary. Analysis using EOS information tends to affect the neutron star probability through the inferred maximum neutron star mass rather than the maximum spin. As it stands, the neutron star probability remains sensitive to numerous population parameters, limiting its reliability and potentially leading to ambiguous classifications of future GW events.
+
+Gravitational wave (GW) astronomy has revolutionized our understanding of compact objects. Over the course of four observing runs, O1, O2, O3, and most recently O4a, the LIGO-Virgo-KAGRA (LVK) collaboration has detected hundreds of compact binary mergers. While binary black hole (BBH) mergers dominate the catalog, several binary neutron star (BNS) and neutron star-black hole (NSBH) systems have also been identified. The landmark detection of GW170817 during O2 provided the first confirmed BNS merger and catalyzed the era of multi-messenger astronomy. Subsequent observing runs have added to the diversity of detected systems, including candidate BNS and NSBH mergers GW190425, GW190814, GW200105 and GW200115 in O3 and GW230529 in O4. Notably GW190814 and GW230529 include compact objects with an inferred mass consistent with the putative lower mass gap. Here we use "lower mass gap" to denote the mass range, commonly interpreted as the region between the maximum neutron star (NS) mass and the minimum black hole (BH) mass. Its existence and precise bounds remain under active debate. As a result, mergers in this range serve as key probes of the NS to BH transition, a region where compact object formation is still uncertain.
+
+A plausible explanation for the gap could be due to core-collapse supernovae, in which, following the formation of the proto-NS, the efficiency of neutrino heating plays a key role in fallback accretion. Sufficient neutrino heating drives a successful explosion that ejects most of the overlying material, yielding a stable NS (i.e., rapid timescale accretion approximately 10ms). In contrast, insufficient heating leads to shock stagnation and substantial fallback (i.e., delayed timescale accretion approximately 200ms), driving the remnant beyond the stability threshold and producing a BH that is typically several solar masses more massive. Both GW and electromagnetic detections have begun to challenge the existence of a sharp gap, with events such as GW190425, GW190814 and GW230529 consistent with component masses extending into the gap. These detections suggest that the lower mass gap may not be completely empty, but rather sparsely populated. Yet the interpretation of these events remains uncertain. For example, the classification of GW230529's primary may depend on the assumed spin and mass priors or the inclusion of tidal measurements in the GW waveform (recovery template).
+
+The NS equation of state (EOS) sets the theoretical maximum mass for a stable NS. Rapid rotation can increase the support for heavy NS by 30%. Collectively, these EOS-dependent effects introduce uncertainty in the maximum mass a NS can support.
+
+In this work, we investigate how assumptions about the underlying population of compact binaries influence the classification of low mass events. For events like GW190425 or GW230529, where the component masses are consistent with both NSs and BHs, the inferred classification can shift significantly depending on the assumed population model. By explicitly studying the population-level distributions over masses and spins, we assess how these assumptions propagate into event-level classification.
+
+Explicitly, a population model that enforces a sharp mass gap or favors anti-aligned spin between the two compact objects can suppress support for higher-mass events, even when the data alone remains ambiguous. We systematically explore how variations in population assumptions affect the classification of compact objects as either NS or BH, noting that some aspects of the inferred population, particularly at the low-mass end, may be weakly constrained.
+
+The remainder of this paper is structured as follows. We then outline the calculation of the neutron star probability based on, including extensions to account for maximally spinning NS. These tables forms the conceptual backbone of the paper, motivating a series of focused investigations into specific event-level degeneracies.
+
+These sections investigate classification outcomes, particularly for low SNR events like GW230529 where degeneracies are more pronounced. We show that in high SNR events like GW190814, some of these degeneracies begin to break.
+
+We construct a hierarchical population model and use 66 confidently detected compact-binary coalescences (CBCs) assigned a False-Alarm-Rate (FAR) of less than 0.25 per year by at least one search within the LVK's third gravitational wave catalog (GWTC-3) to simultaneously infer the joint mass, redshift, and spin astrophysical distributions. We assume CBCs follow an inhomogeneous Poisson process and marginalize over the overall rate of mergers.
+
+Since the updated GWTC-4.0 catalog contains no new BNS, we have not included the new events in our population fit. However, we include GW230529 in our classification tests. We use the joint O1+O2+O3 sensitivity estimates, where O1 and O2 estimates are semi-analytic and O3 estimates include real search sensitivity.
+
+Additionally, we consider events across the entire mass spectrum, including BNS, NSBH, and BBH coalescences. We instead treat selection effects consistently. We find that the BBH portion of the mass and spin distributions weakly links to BNS and NSBH events and therefore has minimal effect on classification. We nevertheless use the entire CBC population to capture the full behavior within the lower mass gap.
+
+Given that our analysis is based on GWTC-3, we do not explicitly model an upper mass gap because the catalog contains too few high-mass events to meaningfully constrain such a feature.
+
+It uses a mixture model combining a uniform distribution with a truncated Gaussian.
+
+This was generalized to a joint mass-spin framework within the LVK's analysis of GW230529. The method is implemented in the open-source mmax-model-selection package, which builds upon gw-distributions. This analysis assumes that all objects that have masses and spins consistent with a NS are NSs, which consequently results in upper limits on the neutron star probability.
+
+We begin by defining a region in the mass-spin parameter space where NSs exist.
+
+Alternatively we can compare against mass and spin limits set by the EOS.
+
+This decomposition separates the joint distribution into a population-level component and an event-level component, which is often convenient for handling separate population and event-level samples.
+
+In particular, even when the population hyperposterior is narrow, the single-event evidence can substantially contribute to variance in the neutron star probability, and vice versa.
+
+They are designed to provide a flexible and model-agnostic behavior of NS matter. The resulting EOS intentionally cover a broad range of mass-radius relations and maximum NS masses consistent with current observations.
+
+Here, "pairing" refers to a NS's preference to be partnered with another compact objects of a similar mass. Nonetheless these hyperparameter values can drive large swings in the neutron star probability.
+
+In this section, we proceed in three steps. First, we summarize the population model. Each row corresponds to varying a single hyperparameter, and each table entry reports the resulting range of the neutron star probability for that event. Columns labeled "Pop" and "EOS" show results obtained using the population-only and EOS-informed classification schemes, respectively. Larger ranges indicate greater sensitivity of the neutron star probability to the corresponding population feature.
+
+We do not consider GW170817 in detail, as its high SNR and relatively low component masses make its classification as a BNS essentially certain across models. We include GW190425 and GW230529 as they are low SNR systems with component masses near the lower mass gap. We also include GW190814 to provide a contrasting high SNR, asymmetric-mass system with one component near the gap. Although we also analysed other NSBH candidates, such as GW200105 and GW200115, we do not include them here, as they are marginal and do not qualitatively alter our conclusions.
+
+The curve rises steeply at 1-2 solar masses, then dips sharply between 3-5 solar masses before recovering the familiar BBH regime. The inclusion of an explicit NS-peak does not greatly alter the overall shape of the mass distribution and remains consistent with expectation from existing population studies.
+
+We assume that the component spins are conditionally independent. While not required in principle, relaxing this assumption would introduce additional population uncertainty. Within this range, the distribution peaks at low spin values, consistent with expectations for NSs. For higher-mass objects (yellow), the distribution has a longer tail extending to moderate spins, indicative of the broader spin support in the BH population. This mass-dependent break in the spin distributions allows the analysis to isolate spin-dependent physics for low mass objects.
+
+We do not show our redshift model as it is identical to many other population analysis.
+
+We now move from population-level structure to event-level consequences. This isolates the response of the neutron star probability to that specific feature (e.g., pairing preferences, spin magnitudes/tilts etc). We then iterate this over the prior range of the trial hyperparameter to generate an illustrative plot. Although this procedure does not reflect the fully self-consistent joint hyperposterior (because one parameter is held fixed without conditioning the posterior distribution over the rest of the hyperparameters), it is informative about the magnitude and direction of the changes to the neutron star probability.
+
+Uncertainties on the neutron star probability arise from the finite Monte Carlo variance from a limited number of hyperposterior draws and event-level posterior samples.
+
+Across the two classification schemes, we find that changes in the population model have broadly comparable impacts on the neutron star probability for population-only and EOS-informed analyses. We next examine joint structure in the mass ratio-primary mass, mass ratio-secondary mass, and mass ratio-effective spin planes.
+
+We refer back to these corner plots throughout our discussion. Motion toward more symmetric mass ratios always drives primary mass downward and secondary mass upward. These directions do not depend on SNR. Below, we describe how specific hyperparameters impact the neutron star probability.
+
+Varying the lower edge of the NS-BH dip, and then counting the number of reweighted samples below it produces a 0-100% lever on classification. As a result, this effect does not reveal a genuine correlation in the mass ratio-primary mass,secondary mass degeneracy.
+
+This is expected, as the EOS-informed classification employs a different boundary for the NS-BH transition. This limited change may seem counterintuitive, given that the location of the NS-BH boundary should, in principle, influence classification. The inferred "notch amplitude" is small, so the model doesn't carve a deep low mass gap. By contrast, infer a larger notch amplitude, yielding a deeper gap in the mass distribution. However, their model did not include peaks and adopts a fixed mass-independent spin distribution with a redshift distribution that did not evolve with the star formation rate. A version of this model was used in the GW230529 discovery paper.
+
+In practice, however, our catalog lacks the specific event needed for this to occur.
+
+The preference which low-mass objects have in merging with companions of equal mass significantly increases the neutron star probability under both population-only and EOS-informed analyses. When the secondary is confidently in the NS range (typical for many ambiguous BNS and NSBH), the preference for equal-mass mergers drags the primary below the NS boundary, increasing the neutron star probability for the primary. For GW230529, explicitly varying the pairing function can vary the neutron star probability by up to 46%. Similar behavior can be observed in the EOS-informed GW190425 results that span 60% to 98%.
+
+While stronger pairing generally increases the neutron star probability for BNS primaries, the same shift often decreases the neutron star probability for NSBH secondaries. This is a geometric consequence of moving along the primary mass-secondary mass plane. Conversely, for high SNR asymmetric systems (e.g. GW190814), the likelihood anchors the single-event posterior around low mass ratio. Thus, the same increase in pairing will not shift the reweighted secondary mass posterior. As a result, for GW190814, there is little to no change in the neutron star probability. It also impacts primary mass and secondary mass in opposite directions.
+
+This shifts support away from the boundary and toward a confident NS, raising the neutron star probability.
+
+Given the current state of observations, such an extremely wide NS mass distribution is disfavored.
+
+We next examine the coupling between mass ratio mass ratio and effective spin effective spin, focusing on how spin properties influence the neutron star probability. To disentangle these effects, we treat spin tilts and spin magnitudes separately.
+
+The clearest trend arises in GW230529's primary.
+
+This arises from limited posterior support in the high spin magnitude subspace, where the scarcity of samples inflates the credible intervals.
+
+Both sets of parameters can shift the neutron star probability especially when event posteriors remain broad.
+
+Having examined each parameter in isolation, we now "throw caution to the wind" and simultaneously change two hyperparameters that strongly impact classification: the NS spin tilt mean and the BNS pairing exponent. These two choices approximately bound the largest possible change to the neutron star probability, and the impact is dramatic. GW190425's primary sweeps from 51% - 100%, representing the largest shift observed across all EOS-informed cases. Under the population-only case, the GW230529 primary exhibits the greatest variance, spanning 1% - 67%. Similarly, the EOS case for GW230529 still permits a substantial deviation of 0% to 21%. By construction, these settings align (or misalign) spins while simultaneously favoring equal-mass (versus asymmetric pairings). These extremes set an envelope on the impact of uncertainty in the population.
+
+For the EOS-dependent case, NS classification near the NS-BH boundary is inherently two-dimensional. This representation shows which dimension (mass or spin) has a stronger effect on the neutron star probability. For the maximum spin to have an effect, we will need to measure NS mergers with much larger spins.
+
+Having varied the population while holding the distribution over NS EOS fixed (using draws from ), a natural next step is to test different families of candidate EOS as a distribution over its physics. This framework could extend the analysis of, which examined GW190814 by systematically varying the EOS to assess whether it's secondary could be consistent with a NS. Such studies are motivated by current constraints leaving a wide plausible range of mass-radius relations, which directly influence the maximum NS mass and, consequently, the value of the neutron star probability.
+
+Beyond varying the EOS itself, another valuable extension could be to examine how alternative approaches to identifying the low-mass boundary of the population influence classification.
+
+It is also important to distinguish variability in the neutron star probability that is supported by the data from the population. Several hyperparameters governing the low-mass and spin distributions are only weakly constrained by the data. Consequently, it is appropriate to evaluate the neutron star probability across the full prior range. However, for parameters that are more tightly constrained, spanning the entire prior range can artificially inflate the apparent variability in the neutron star probability. The qualitative sensitivity of the neutron star probability to population assumptions therefore remains robust.
+
+With relatively few BNS detections, the population of low-mass mergers remains fairly uncertain and variability in the neutron star probability remains broad. As detections increase in forthcoming observing runs, high SNR (and asymmetric) mergers will better constrain the NS population distribution, which will reduce the variability of the neutron star probability for all events.
+
+NS classification from GW observations is governed by assumptions about the CBC population, the EOS, and single-event measurement uncertainties. By comparison, other hyperparameters move the neutron star probability moderately. Low SNR sources near the NS-BH boundary are the most sensitive to changes in classification. Using an EOS-informed approach, GW190425's primary varies from 51% - 100%.
+
+Looking ahead, three directions flow naturally. First, place greater confidence in classifications derived from low-mass, high-SNR signals, where the tighter posteriors reduce sensitivity to prior assumptions. Second, when reporting classification metrics such as the neutron star probability, include an explicit uncertainty budget that surveys many population priors. Third, quantify how alternative EOS models modify the neutron star probability by repeating the analysis under multiple EOS prescriptions, for many events.
+
+Ultimately, reliable NS classifications depend on confronting population model dependencies head on. As multi-detector observations of NS mergers accumulate, they will naturally refine the demographics of spin magnitudes, tilt angles, and mass ratios, and map detection rates across the low-mass gap. With these advances, the neutron star probability will enable more confident interpretation of future GW observations.
+
+We model the population distribution as a product of contributions from the component masses, spins, and redshift. This extension incorporates flexible features in the mass spectrum (power laws, peaks, and notches), mass-dependent spin prescriptions, and a redshift distribution that fits the evolving star formation rate. Together, these ingredients provide a unified hierarchical model for the CBC population.
+
+We will now explain our mass, spin and distance models separately.
+
+In addition to power law components and notches, we allow for Gaussian peaks.
+
+In addition to masses, the distribution of spin magnitudes and orientations plays a key role in the population.
+
+This factorization separates the spin magnitudes and cosine of the tilt angles and allows each to vary with the component mass. Below this threshold, spin magnitudes have a reduced maximum value due to the limited coverage of the O3 injections.
+
+Similarly, the tilt distributions is mass-dependent.
+
+The final component of the population model describes the distribution of sources in redshift. This term accounts for the cosmological volume element, cosmological redshift, and rate-evolution as a function of cosmic time.
+
+Together, these parameters determine the comoving volume.
+
+While GWTC-4.0 introduces new BHNS events that could affect the pairing and spin inference, it does not add confirmed BNS events. The dominant hyperparameters for the neutron star probability in our framework are the BNS pairing at low masses and the NS tilt mean. Consequently, the parts of the population that control the NS mass, spin, and redshift distributions remain constrained by the same information already present in GWTC-3.0. Although GWTC-4.0 highlights modest updates to the BH spin distributions, our population treats BH and NS with separate spin magnitude and tilt hyperparameters. For these reasons, we expect that updating our population inference to include GWTC-4.0 would not alter our main conclusions. We emphasize that the goal of this work is not to provide a definitive estimate of the neutron star probability for any individual event, but to demonstrate that the neutron star probability can vary substantially under reasonable population assumptions.
+
+When conducting our analysis, we attempted to reproduce the published GW230529 results from and encountered some discrepancies. A thorough review revealed an error in the original classification code, which prevented the population parameters from being correctly updated when marginalizing over the hyperposterior.
+
+While such conclusions should not be overinterpreted, they nonetheless reinforce the original point presented in that event classifications can depend strongly on poorly constrained aspects of the population of merging binaries.
+
+We now describe the Monte Carlo sums used to estimate the neutron star probability throughout our study.
+
+We now consider the uncertainty from the finite number of population samples.
+
+Let us interpret each of these terms in turn. This is because, even if each individual estimator is noisy, the sum of a very large number of noisy estimators can still be a precise estimator. This represents the residual uncertainty from the fact that we reuse the same single-event parameter samples for each population sample.
+
+This persistent term is an averaged uncertainty from the individual estimates derived from sums over single-event parameter uncertainty, and it corresponds to the variance in the sum of many perfectly correlated variates.
+
+The expressions above are implemented within the publicly available library mmax-model-selection, which in turn depends on gw-distributions for models of the astrophysical population.
+
+We intentionally do not deploy a non-parametric mass model here for two reasons. First, the core aim of this paper is interpretability: we wish to isolate how specific, physically meaningful population parameters (NS peak, pairing, spin magnitudes/tilts etc.) affect classification. Non-parametric models, while flexible, tend to absorb such effects into an overall feature making such connections opaque. Second, introducing a non-parametric layer to classification would add additional priors whose influence may rival the physics we seek to probe. This highlights a more general problem with the tradeoff between interpretable models which are highly parametrized and weakly parametrized models which lack interpretability.
+
+From this perspective, many commonly adopted "simpler" population models can be understood as enforcing specific astrophysical assumptions within the same conceptual framework. For example, assuming that the spin or mass distributions inferred from higher-mass black holes apply unchanged to lower-mass systems amounts to fixing population structure that is only weakly constrained by current data. We have explored such simplified variants and find no change to our conclusions.
+
+Nonetheless, if one wishes to calculate the neutron star probability using a non-parametric mass model, we provide a proof-of-concept below.
+
+We introduce a sample, two-stage edge detection procedure that scans the latent mass distribution for a sharp down turn consistent with the NS-BH boundary and report this as an estimate of the maximum non-rotating NS mass (which is then used to infer the neutron star probability).
+
+First, we apply a high frequency "inflection" filter, implemented as a second derivative (top hat) kernel, by convolving it with the mass function. This filter highlights abrupt curvature changes and edges. Otherwise, we repeat the search with a broader "valley" filter, a local minimum kernel tuned to capture wide, gently sloping transitions. After convolving the second filter with the mass function, we once again select its peak filter response.
+
+This is shown in the algorithm below.
+
+In both cases, the inferred the neutron star probability remain consistent with one another. This consistency demonstrates the feasibility of such an analysis on weakly modeled mass distributions.
+
+This method for detecting features is not particularly well explored. We have selected two detection schemes that, at best, may capture hints of structure in the mass distribution. They depend on a few heuristic criteria that are far from reliable. In principle, one could devise any number of similar algorithms to "discover" features marking the onset of the lower mass gap, each equally defensible. We restrict ourselves to two, as they perform adequately for illustrative purposes. Ultimately, these detection choices encode implicit priors and underscore the limitations of non-parametric approaches, which can often appear more objective than they actually are.
+
+
+We constrain the fundamental-mode (f-mode) oscillation frequencies of nonrotating neutron stars using a phenomenological Gaussian process model for the unknown dense-matter equation of state conditioned on a suite of gravitational-wave, radio and X-ray observations. We infer the quadrupolar f-mode frequency preferred by the astronomical data as a function of neutron star mass, with error estimates that quantify the impact of equation of state uncertainty, and compare it to the contact frequency for inspiralling neutron-star binaries, finding that resonance with the orbital frequency can be achieved for the coalescences with the most unequal mass ratio. We assess prospects for distinguishing f-mode dynamical tides with current and future-generation gravitational-wave observatories.
+
+Dynamical tides are an important aspect of the tidal interaction of neutron-star binaries during gravitational-wave driven inspiral. The neutron star oscillation mode with the strongest tidal coupling is the fundamental mode, or f-mode, the longest-wavelength pressure-restored mode with no radial nodes. The frequency of the f-mode depends on the neutron star's mass and its internal structure, as encoded in its equation of state (EOS). During binary inspiral, f-mode oscillations can exchange energy with the orbit when the orbital frequency approaches or achieves resonance with the mode frequency. Fundamental modes are also an important oscillation mode in post-merger remnants of binary neutron star mergers, where the (nonrotating, zero-temperature, barotropic) f-mode frequency of the inspiral is corrected by rotational, thermal and compositional effects. While f-mode oscillations have not yet been measured directly, neglecting their impact on the tidal phasing of the gravitational waves from neutron star mergers-even away from resonance-can bias the recovery of adiabatic tidal effects captured by the tidal deformability parameter. To mitigate this bias, f-mode dynamical tides have been incorporated into waveform models. In some of these models, the uncertain-and presently unmeasurable -f-mode frequency is fixed by an empirical relation linking it to the tidal deformability. This empirical relation is based on a quasi-universal correlation exhibited by candidate equations of state from nuclear theory.
+
+An alternative approach to fixing the f-mode frequency is to directly marginalize, or average, its value over a distribution that captures the uncertainty in the EOS. To enable this treatment, here we use a large ensemble of observationally conditioned phenomenological nonparametric EOS realizations to compute a posterior distribution over the quadrupolar f-mode frequencies the quadrupolar mode frequency of nonrotating neutron stars. This data-driven, nonparametric approach contrasts with other studies that work within a particular microscopic framework for the EOS, such as relativistic mean-field theory, or with a specific EOS parameterization.
+
+We assess the distinguishability of f-mode dynamical tides in a realistic population of binary neutron star mergers detectable with existing and planned gravitational-wave observatories.
+
+Our results are useful for evaluating prospects for observing dynamical tidal effects in neutron star binary inspirals, and for informing detector design for dedicated high-frequency sensitivity to postmerger oscillations. Compared to existing studies of the distinguishability of f-mode dynamical tides, we account for EOS uncertainty via our marginalization procedure rather than fixing the EOS.
+
+Fundamental-mode oscillations are calculated as a dynamical perturbation of a static, spherically symmetric neutron star solution determined by the Tolman-Oppenheimer-Volkoff (TOV) equations of relativistic stellar structure, supplemented by an EOS for the neutron-star matter. The spacetime metric and fluid perturbations are governed by the Einstein field equations and the relativistic Euler equations. Here we describe our choices for the EOS and our method of solution for the perturbed Einstein-Euler system.
+
+We adopt a phenomenological, data-driven model for the unknown neutron star EOS. These observations include the masses of the heaviest known pulsars, the tidal deformability measurements from GW170817 and GW190425, and the X-ray pulse profile modeling of PSR J0030+0451 and PSR J0740+6620. We label these observational datasets PSR, GW and NICER, respectively.
+
+By calculating the quadrupolar f-mode frequencies for a stable sequence of neutron stars for each EOS, we map the posterior distribution over the EOSs into one over the quadrupolar mode frequency.
+
+We search for the purely outgoing solution with zero radial nodes, i.e. the eigenvalue with the smallest real part (lowest frequency).
+
+The constraints are progressively refined as the different observations-PSR, GW and NICER-are incorporated. The addition of GW data shifts and tightens the distribution significantly, excluding stiffer EOSs that favor lower f-mode frequencies, especially at the intermediate mass scale probed by GW170817. These stiff EOSs are unable match the gravitational-wave measurement of neutron star tidal deformability. The inclusion of NICER data further shifts and narrows the distribution, particularly impacting the upper bound on the quadrupolar mode frequency: the stellar radii inferred from the pulse profile modeling exclude softer EOSs that produce more compact neutron stars with higher f-mode frequencies.
+
+This is a feature of the distribution over the quadrupolar mode frequency only, and not of individual the quadrupolar mode frequency relations: as the f-mode frequency is intrinsically linked to the stellar compactness-which influences the speed at which perturbations propagate, and always increases with neutron star mass-the quadrupolar mode frequency is a monotonically increasing function.
+
+Using our EOS-informed estimate of the quadrupolar mode frequency relation, we investigate whether the orbit can achieve resonance with the f-mode during binary inspiral. Such resonances enhance the tidal phasing of the gravitational waveform, leaving a potentially measurable signature of dynamical tides.
+
+This population model is consistent with the neutron star mass distribution inferred from gravitational-wave observations to date. Across the neutron star mass spectrum, the f-mode frequency is seen to be comparable to the contact frequencies attained in the population. Nonetheless, the resonance condition may be satisfied for the most unequal-mass mergers, where the secondary-component f-mode frequency is the lowest for a given total mass. For example, this is the case for a 2.0 solar masses-1.2 solar masses configuration. This finding suggests that it is possible that resonance is achieved prior to merger for about 25% of the merging binary neutron star population, even in the absence of rotational corrections to the f-mode frequency.
+
+Evaluating the posterior on the quadrupolar mode frequency at a given value of mass, or marginalizing the distribution over an uncertain mass measurement, we estimate the quadrupolar f-mode frequency for several specific neutron stars, as informed by each observational dataset. In particular, we consider the primary and secondary components of the binary neutron star mergers GW170187 and GW190425, as well as the secondary components of the neutron-star-black-hole mergers GW200105, GW200115 and GW230529. Quoted symmetric 90% credible intervals about the mean account for the uncertainty in the quadrupolar mode frequency relation.
+
+The posteriors are conditioned on the three different observational datasets, progressively incorporating PSR, GW, and NICER observations. Each observational dataset incrementally improves the precision of the quadrupolar mode frequency estimates.
+
+We also investigate the correlations between pairs of these observables. The constraining effect of the GW (respectively, NICER) observations, relative to the PSR data, is to disfavor EOSs that prefer physically larger (smaller) neutron stars.
+
+Informed by our best current knowledge of the neutron star EOS and mass distribution, we investigate the detectability of f-mode dynamical tides in a simulated population of binary neutron star coalescences. The tidal excitation of the f-mode oscillation by a binary companion's gravitational influence leads to additional phasing of the inspiral gravitational waveform, relative to the case where only adiabatic tides are active.
+
+As the fmtidal model for dynamical tides ignores spin effects, we take the neutron star to be nonspinning.
+
+We consider four detector configurations: Advanced LIGO operating at design sensitivity, Advanced LIGO operating at enhanced A+ sensitivity, Einstein Telescope in its triangular 10-km configuration, and Cosmic Explorer in its 40-km configuration.
+
+The situation is more promising with a next-generation detector: dynamical tides are distinguishable for more than half of the optimally oriented sources at 100 Mpc in Einstein Telescope (Cosmic Explorer).
+
+We see that an optimal SNR of 75 (90) is required to distinguish f-mode dynamical tides in a typical 1.4 solar masses-1.4 solar masses coalescence with LIGO at design (A+) sensitivity. With a next-generation detector, an optimal SNR of 270 (155) in Einstein Telescope (Cosmic Explorer) suffices to distinguish them in the same coalescence. As binary neutron star mergers with network SNRs of several hundreds will routinely be detected in the era of next-generation gravitational-wave observatories, this suggests that the observation of dynamical tidal effects will become routine in the future, although they are largely inaccessible to current-generation detectors like Advanced LIGO and Virgo.
+
+This effect is not distinguishable from adiabatic tidal phasing for a binary neutron coalescence observed at a typical distance of 100 Mpc with design-sensitivity Advanced LIGO, but may become marginally distinguishable at A+ sensitivity, and will be comfortably so with next-generation detectors like Einstein Telescope and Cosmic Explorer.
+
+In particular, our EOS-averaged results are most comparable to the case where the soft APR4 EOS is assumed. Moreover, we study the distinguishability for Advanced LIGO, and when considering Cosmic Explorer, we use an updated (somewhat less optimistic) sensitivity curve. Our results are most directly comparable in the context of the Einstein Telescope, where we find distinguishability SNRs about 1.5 times higher than for APR4.
+
+The findings from our comparison between the quadrupolar mode frequency relation and the distribution of contact frequencies in the binary neutron star merger population are sensitive to our assumptions about the EOS. In particular, our fiducial results are based on the PSR+GW+NICER EOS set, which includes X-ray pulse profile modeling constraints on the radii of PSR J0030+0451 and PSR J0740+6620. However, several competing analyses of the NICER data for these pulsars exist, some of which find different preferred hotspot geometries, and consequently different radius solutions. This raises a question about the robustness of the NICER radius estimates. If we were to conservatively use the PSR+GW-conditioned the quadrupolar mode frequency relation in place of the PSR+GW+NICER-conditioned one in our comparison with the contact frequencies, we would conclude that the quadrupolar f-mode frequencies are too high for resonance with the orbit to be achieved before merger. On the other hand, our treatment of the f-mode oscillations in this paper neglects the effects of neutron star spin, which reduce the mode frequency, thereby increasing the chance that the mode is resonantly excited before merger.
+
+Our constraints on the quadrupolar mode frequency relation can be used to predict the quadrupolar f-mode frequency for individual neutron stars. This may be relevant for gravitational-wave detectors being designed for dedicated high-frequency sensitivity to postmerger gravitational waves; peaks in the postmerger spectrum are often contextualized in terms of a corrected fundamental mode oscillation.
+
+Although measuring the f-mode frequencies directly will likely have to wait until next-generation ground-based gravitational-wave detectors arrive on the scene, neglecting f-mode dynamical tides may bias EOS inference even with a current-generation population of binary neutron star merger observations. By making our EOS-informed set of the quadrupolar mode frequency relations available, we hope to enable an alternative prescription: direct marginalization of the f-mode frequencies over an EOS distribution conditioned on the desired suite of astronomical observations. This would have the advantage of incorporating uncertainty in the f-mode frequency vs tidal deformability correlation into the waveform models, rather than simply fixing the frequencies to a point-estimate.
+
+Our strategy for computing the quadrupolar f-mode frequencies is as follows.
+
+In the region outside the star, the perturbations are described by the Zerilli equation.
+
+Consequently, we generate a tabulated the quadrupolar mode frequency relation for every EOS within the PSR, PSR+GW, and PSR+GW+NICER datasets. Approximately 3% of the EOSs, characterized by significant density discontinuities leading to near-singular sound speed profiles, are excluded to mitigate substantial numerical errors in the f-mode frequency computation, which is highly susceptible to variations in sound speed.
+
+In the main part of this study, we conduct a perturbative general-relativistic analysis to compute the fundamental neutron-star oscillation mode. Owing to the significant computational cost associated with this method, a simplified alternative formalism, commonly employed in the literature to determine f-mode frequencies, is the Cowling approximation. The Cowling approximation represents a short-wavelength approach that disregards the metric perturbations in the aforementioned Einstein-Euler framework. Consequently, this method involves solving fewer coupled equations and entails reduced computational runtime. It is well-documented that the oscillation mode frequencies derived using the Cowling approximation can deviate from those obtained through general-relativistic calculations by as much as 20% to 30%, and tend to systematically overestimate the f-mode frequency. This section delineates the methodology underpinning the Cowling approximation and recomputes the quadrupolar f-mode frequencies within this framework to compare its predictions with the general-relativistic results presented in the main body of the paper.
+
+As in the main text, this procedure is repeated on a grid of neutron star configurations for each EOS in the PSR, PSR+GW and PSR+GW+NICER datasets to build up a posterior distribution over the quadrupolar mode frequency relations.
+
+Somewhat counterintuitively, we find that the EOS-averaged fractional differences are most pronounced for lighter, and thus less compact, neutron stars. Nonetheless, the consistent 20-30% discrepancy across the neutron star mass spectrum highlights the importance of the metric perturbations for accurate determination of f-mode frequencies.

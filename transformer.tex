@@ -1,0 +1,139 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\newcommand{\grad}[1]{\overline{#1}}
+\newcommand{\out}{\mathrm{out}}
+\title{A Character-Level Transformer}
+\author{Utkarsh Mali}
+\date{December 2026}
+\begin{document}
+\maketitle
+\section{Predicting the next character}
+Given a string of characters $c_1,\ldots,c_T$, we would like to compute
+$p(c_{T+1}|c_1,\ldots,c_T)$. In general, we can do this for each of the $T$ characters in the string. For example, given the word \texttt{Hubble}, we have
+\begin{equation}
+\begin{array}{r|ccccc}
+i&1&2&3&4&5\\ \hline
+c_i&\texttt{H}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}\\
+c_{i+1}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}&\texttt{e}
+\end{array}
+\end{equation}
+We associate a vector of length $d=64$ with each character and each position in the string. Adding the two, we have
+\begin{equation}
+ X_i=E_{c_i}+P_i.
+\end{equation}
+In the above example, $X_3-X_4=P_3-P_4$ since both characters are \texttt{b}.
+
+\subsection{Self-attention}
+How much does the $j$th character contribute to the prediction at $i$? We first compute the queries, keys and values
+\begin{equation}
+ Q=XW_q,\qquad K=XW_k,\qquad V=XW_v.
+\end{equation}
+Taking the dot product of the $i$th query with each of the first $i$ keys gives us the scores which we normalize to obtain the weights
+\begin{equation}
+ S_{ij}=\frac{Q_i K_j^\top}{\sqrt d},\qquad
+ A_{ij}=\begin{cases}
+ \displaystyle\frac{\exp S_{ij}}{\sum_{k=1}^i\exp S_{ik}}&j\leq i,\\
+ 0&j>i.
+ \end{cases}
+\end{equation}
+We can now take a weighted average of the values and add the result, after projecting by $W_o$, to our initial embedding,
+\begin{equation}
+ U_i=\sum_{j=1}^i A_{ij}V_j,\qquad H=X+UW_o.
+\end{equation}
+Finally, applying the same feedforward network to each row of $H$, we obtain
+\begin{align}
+ R&=HW_1,\qquad Z=\tanh R,\qquad F=H+ZW_2,\\
+ L&=FW_{\out},\qquad
+ p_{ic}\equiv p(c_{i+1}=c|c_1,\ldots,c_i)
+ =\frac{\exp L_{ic}}{\sum_{c'}\exp L_{ic'}}.
+\end{align}
+\newpage
+\section{Backpropagation}
+We draw $B=8$ strings of length $T+1=11$. Let $y_{bi}$ be the $(i+1)$th character in the $b$th string. Averaging the negative log likelihood over all $BT$ predictions gives us
+\begin{equation}
+ \mathcal L=-\frac{1}{BT}\sum_{b=1}^B\sum_{i=1}^T
+ \left[L_{bi y_{bi}}-\log\sum_c\exp L_{bic}\right].
+\end{equation}
+Denoting $\partial\mathcal L/\partial X$ by $\grad X$, we have
+\begin{equation}
+ \grad L_{bic}=\frac{p_{bic}-\delta_{c y_{bi}}}{BT}.
+\end{equation}
+For simplicity, we drop the index $b$ below. For any $Y=XW$, applying the chain rule gives
+\begin{equation}
+ \grad W=\sum_b X_b^\top\grad Y_b,\qquad
+ \grad X=\grad Y W^\top.
+\end{equation}
+This gives us all the weight derivatives. Working backwards from $L$, we have
+\begin{align}
+ \grad F&=\grad L W_{\out}^\top,\\
+ \grad R&=(\grad F W_2^\top)\odot(1-Z^2),\\
+ \grad H&=\grad F+\grad R W_1^\top,
+\end{align}
+where $\odot$ denotes element-wise multiplication. The first term in $\grad H$ comes from adding $H$ to $ZW_2$. Similarly, for the attention head,
+\begin{equation}
+ \grad U=\grad H W_o^\top,\qquad
+ \grad A=\grad U V^\top,\qquad
+ \grad V=A^\top\grad U.
+\end{equation}
+Since each $A_{ik}$ depends on all the scores in the $i$th row up to $i$, we have
+\begin{align}
+ \frac{\partial A_{ik}}{\partial S_{ij}}&=A_{ik}(\delta_{kj}-A_{ij}),\\
+ \grad S_{ij}&=\sum_k\grad A_{ik}\frac{\partial A_{ik}}{\partial S_{ij}}
+ = A_{ij}\left(\grad A_{ij}-\sum_k A_{ik}\grad A_{ik}\right).
+\end{align}
+In particular, $\grad S_{ij}=0$ for $j>i$. Finally,
+\begin{align}
+ \grad Q&=\frac{\grad S K}{\sqrt d},\qquad
+ \grad K=\frac{\grad S^\top Q}{\sqrt d},\\
+ \grad X&=\grad H+\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
+\end{align}
+Summing over occurrences of the same character or the same position, respectively,
+\begin{equation}
+ \grad E_c=\sum_{b,i\,:\,c_{bi}=c}\grad X_{bi},\qquad
+ \grad P_i=\sum_b\grad X_{bi}.
+\end{equation}
+\newpage
+\section{Training}
+There are $C=77$ distinct characters in the three papers. For a hidden layer of size $h=128$, the total number of free parameters is
+\begin{equation}
+ N=\underbrace{(C+T)d}_{E,P}+\underbrace{4d^2}_{W_q,W_k,W_v,W_o}
+ +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=43,264.
+\end{equation}
+For a weight matrix $W$ with $m$ rows, we initialize each element independently as
+\begin{equation}
+ W_{ij}\sim\mathcal N(0,1/m),\qquad E_{ij}\sim\mathcal N(0,0.2^2),
+ \qquad P_{ij}\sim\mathcal N(0,0.02^2).
+\end{equation}
+We can check the above derivatives by varying one parameter $\theta$ at a time on a smaller network and comparing $\grad\theta$ with
+\begin{equation}
+ \frac{\mathcal L(\theta+\epsilon)-\mathcal L(\theta-\epsilon)}{2\epsilon},
+ \qquad \epsilon=10^{-5}.
+\end{equation}
+
+\subsection{Updating the parameters}
+We use the first $90\%$ of the text for training and the remaining $10\%$ for validation. At each step $t$, we draw a new training batch and compute $g_t=\partial\mathcal L_t/\partial\theta$ at $\theta_{t-1}$. Using Adam with $m_0=v_0=0$, we have
+\begin{align}
+ m_t&=0.9m_{t-1}+0.1g_t,& \hat m_t&=\frac{m_t}{1-0.9^t},\\
+ v_t&=0.999v_{t-1}+0.001g_t^2,& \hat v_t&=\frac{v_t}{1-0.999^t}.
+\end{align}
+The updated parameter is then
+\begin{equation}
+ \theta_t=\theta_{t-1}-0.002\,\frac{\hat m_t}{\sqrt{\hat v_t}+10^{-8}}.
+\end{equation}
+Every 50 steps we evaluate $\mathcal L$ on the same two batches, one from each set. We keep the parameters corresponding to the lowest validation loss,
+\begin{equation}
+ t_*=\underset{t\in\{0,50,\ldots,5000\}}{\arg\min}\,\mathcal L_{\rm val}(t),
+ \qquad {\rm perplexity}(t)=\exp[\mathcal L_{\rm val}(t)].
+\end{equation}
+
+\section{Generating text}
+Given a prompt of length $n$, we take the last $r=\min(n,10)$ characters and compute $L$ using the parameters at $t_*$. For a temperature $\tau$, we draw the next character from
+\begin{equation}
+ p_\tau(c|c_{n-r+1},\ldots,c_n)
+ =\frac{\exp(L_{rc}/\tau)}{\sum_{c'}\exp(L_{rc'}/\tau)}.
+\end{equation}
+We append this character to the prompt and repeat until we have drawn 200 characters.
+\end{document}
