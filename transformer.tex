@@ -5,6 +5,7 @@
 \setlength{\parskip}{0.45em}
 \newcommand{\grad}[1]{\overline{#1}}
 \newcommand{\out}{\mathrm{out}}
+\newcommand{\attn}{\mathrm{Attn}}
 \title{A Character-Level Transformer}
 \author{Utkarsh Mali}
 \date{December 2026}
@@ -27,9 +28,9 @@ We associate a vector of length $d=64$ with each character and each position in 
 In the above example, $X_3-X_4=P_3-P_4$ since both characters are \texttt{b}.
 
 \subsection{Self-attention}
-How much does the $j$th character contribute to the prediction at $i$? We first compute the queries, keys and values
+How much does the $j$th character contribute to the prediction at $i$? For an input $Y$ with rows $Y_i$, we first compute the queries, keys and values
 \begin{equation}
- Q=XW_q,\qquad K=XW_k,\qquad V=XW_v.
+ Q=YW_q,\qquad K=YW_k,\qquad V=YW_v.
 \end{equation}
 Taking the dot product of the $i$th query with each of the first $i$ keys gives us the scores which we normalize to obtain the weights
 \begin{equation}
@@ -39,18 +40,21 @@ Taking the dot product of the $i$th query with each of the first $i$ keys gives 
  0&j>i.
  \end{cases}
 \end{equation}
-We can now take a weighted average of the values and add the result, after projecting by $W_o$, to our initial embedding,
+We can now take a weighted average of the values and add the result, after projecting by $W_o$, to the input,
 \begin{equation}
- U_i=\sum_{j=1}^i A_{ij}V_j,\qquad H=X+UW_o.
+ U_i=\sum_{j=1}^i A_{ij}V_j,\qquad \attn(Y)=Y+UW_o.
 \end{equation}
-Finally, applying the same feedforward network to each row of $H$, we obtain
+
+\subsection{Attention, feedforward, attention}
+We use two attention layers, $\attn^{(1)}$ and $\attn^{(2)}$, each with its own $W_q^{(\ell)},W_k^{(\ell)},W_v^{(\ell)},W_o^{(\ell)}$. The first acts on our embeddings, $H=\attn^{(1)}(X)$. Applying the same feedforward network to each row of $H$, and then the second attention layer, we obtain
 \begin{align}
  R&=HW_1,\qquad Z=\tanh R,\qquad F=H+ZW_2,\\
- L&=FW_{\out},\qquad
+ G&=\attn^{(2)}(F),\\
+ L&=GW_{\out},\qquad
  p_{ic}\equiv p(c_{i+1}=c|c_1,\ldots,c_i)
  =\frac{\exp L_{ic}}{\sum_{c'}\exp L_{ic'}}.
 \end{align}
-\newpage
+
 \section{Backpropagation}
 We draw $B=8$ strings of length $T+1=11$. Let $y_{bi}$ be the $(i+1)$th character in the $b$th string. Averaging the negative log likelihood over all $BT$ predictions gives us
 \begin{equation}
@@ -66,15 +70,9 @@ For simplicity, we drop the index $b$ below. For any $Y=XW$, applying the chain 
  \grad W=\sum_b X_b^\top\grad Y_b,\qquad
  \grad X=\grad Y W^\top.
 \end{equation}
-This gives us all the weight derivatives. Working backwards from $L$, we have
-\begin{align}
- \grad F&=\grad L W_{\out}^\top,\\
- \grad R&=(\grad F W_2^\top)\odot(1-Z^2),\\
- \grad H&=\grad F+\grad R W_1^\top,
-\end{align}
-where $\odot$ denotes element-wise multiplication. The first term in $\grad H$ comes from adding $H$ to $ZW_2$. Similarly, for the attention head,
+This gives us all the weight derivatives. Working backwards from $L$, we have $\grad G=\grad L W_{\out}^\top$. For an attention layer $O=\attn(Y)$, given $\grad O$,
 \begin{equation}
- \grad U=\grad H W_o^\top,\qquad
+ \grad U=\grad O W_o^\top,\qquad
  \grad A=\grad U V^\top,\qquad
  \grad V=A^\top\grad U.
 \end{equation}
@@ -88,19 +86,25 @@ In particular, $\grad S_{ij}=0$ for $j>i$. Finally,
 \begin{align}
  \grad Q&=\frac{\grad S K}{\sqrt d},\qquad
  \grad K=\frac{\grad S^\top Q}{\sqrt d},\\
- \grad X&=\grad H+\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
+ \grad Y&=\grad O+\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
 \end{align}
+The first term in $\grad Y$ comes from the residual connection. Taking $(Y,O)=(F,G)$ for the second attention layer gives $\grad F$. For the feedforward network,
+\begin{align}
+ \grad R&=(\grad F W_2^\top)\odot(1-Z^2),\\
+ \grad H&=\grad F+\grad R W_1^\top,
+\end{align}
+where $\odot$ denotes element-wise multiplication. The first term in $\grad H$ comes from adding $H$ to $ZW_2$. Taking $(Y,O)=(X,H)$ for the first attention layer gives $\grad X$.
 Summing over occurrences of the same character or the same position, respectively,
 \begin{equation}
  \grad E_c=\sum_{b,i\,:\,c_{bi}=c}\grad X_{bi},\qquad
  \grad P_i=\sum_b\grad X_{bi}.
 \end{equation}
-\newpage
+
 \section{Training}
 There are $C=77$ distinct characters in the three papers. For a hidden layer of size $h=128$, the total number of free parameters is
 \begin{equation}
- N=\underbrace{(C+T)d}_{E,P}+\underbrace{4d^2}_{W_q,W_k,W_v,W_o}
- +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=43,264.
+ N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1)},\attn^{(2)}}
+ +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=59,648.
 \end{equation}
 For a weight matrix $W$ with $m$ rows, we initialize each element independently as
 \begin{equation}

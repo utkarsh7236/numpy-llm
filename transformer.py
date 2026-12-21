@@ -1,4 +1,4 @@
-"""A character-level decoder with one attention head and explicit derivatives."""
+"""A character-level decoder (attention, MLP, attention) with explicit derivatives."""
 
 from pathlib import Path
 import numpy as np
@@ -43,6 +43,7 @@ def initialize_parameters(rng, vocab_size, T, d, h):
                 P=rng.normal(0, 0.02, (T, d)),
                 W_q1=matrix(d, d), W_k1=matrix(d, d), W_v1=matrix(d, d), W_o1=matrix(d, d),
                 W_1=matrix(d, h), W_2=matrix(h, d),
+                W_q2=matrix(d, d), W_k2=matrix(d, d), W_v2=matrix(d, d), W_o2=matrix(d, d),
                 W_out=matrix(d, vocab_size))
 
 
@@ -74,11 +75,12 @@ def forward(tokens, p):
     """
     T = tokens.shape[1]
     x = p['E'][tokens] + p['P'][:T]  # (B, T, d)
-    h, attention1 = attention(x, p, 1)
-    z = np.tanh(h @ p['W_1'])
+    h, attention1 = attention(x, p, 1)  # Layer 1: attention
+    z = np.tanh(h @ p['W_1'])  # Layer 2: MLP
     f = h + z @ p['W_2']
-    logits = f @ p['W_out']  # (B, T, vocabulary)
-    return logits, (tokens, attention1, h, z, f)
+    g, attention2 = attention(f, p, 2)  # Layer 3: attention
+    logits = g @ p['W_out']  # (B, T, vocabulary)
+    return logits, (tokens, attention1, h, z, attention2, g)
 
 
 def cross_entropy(logits, y):
@@ -120,12 +122,13 @@ def attention_backward(dout, cache, p, layer, grads):
 
 
 def backward(dlogits, cache, p):
-    """Propagate the mean loss gradient back through both residual branches."""
-    tokens, attention1, h, z, f = cache
+    """Propagate the mean loss gradient back through all three residual layers."""
+    tokens, attention1, h, z, attention2, g = cache
     grads = {}
 
-    grads['W_out'] = outer_sum(f, dlogits)
-    df = dlogits @ p['W_out'].T
+    grads['W_out'] = outer_sum(g, dlogits)
+    dg = dlogits @ p['W_out'].T
+    df = attention_backward(dg, attention2, p, 2, grads)
 
     grads['W_2'] = outer_sum(z, df)
     dz_in = (df @ p['W_2'].T) * (1 - z**2)
