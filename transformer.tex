@@ -6,6 +6,8 @@
 \newcommand{\grad}[1]{\overline{#1}}
 \newcommand{\out}{\mathrm{out}}
 \newcommand{\attn}{\mathrm{Attn}}
+\newcommand{\mlp}{\mathrm{MLP}}
+\newcommand{\LN}{\mathrm{LN}}
 \title{A Character-Level Transformer}
 \author{Utkarsh Mali}
 \date{December 2026}
@@ -40,20 +42,44 @@ Taking the dot product of the $i$th query with each of the first $i$ keys gives 
  0&j>i.
  \end{cases}
 \end{equation}
-We can now take a weighted average of the values and add the result, after projecting by $W_o$, to the input,
+We can now take a weighted average of the values and project it by $W_o$,
 \begin{equation}
- U_i=\sum_{j=1}^i A_{ij}V_j,\qquad \attn(Y)=Y+UW_o.
+ U_i=\sum_{j=1}^i A_{ij}V_j,\qquad \attn(Y)=UW_o.
 \end{equation}
 
-\subsection{Attention, feedforward, attention}
-We use two attention layers, $\attn^{(1)}$ and $\attn^{(2)}$, each with its own $W_q^{(\ell)},W_k^{(\ell)},W_v^{(\ell)},W_o^{(\ell)}$. The first acts on our embeddings, $H=\attn^{(1)}(X)$. Applying the same feedforward network to each row of $H$, and then the second attention layer, we obtain
-\begin{align}
- R&=HW_1,\qquad Z=\tanh R,\qquad F=H+ZW_2,\\
- G&=\attn^{(2)}(F),\\
- L&=GW_{\out},\qquad
+\subsection{Feedforward network}
+The feedforward network acts on each row of $Y$ separately, with a hidden layer of size $h=512$,
+\begin{equation}
+ R=YW_{\rm up},\qquad Z=\tanh R,\qquad \mlp(Y)=ZW_{\rm down}.
+\end{equation}
+
+\subsection{Layer normalization}
+Each row $Y_i$ is shifted and scaled to zero mean and unit variance over its $d$ components, then multiplied by a gain $\gamma$ and shifted by $\beta$, both vectors of length $d$,
+\begin{equation}
+ \mu_i=\frac1d\sum_k Y_{ik},\qquad
+ \sigma_i^2=\frac1d\sum_k(Y_{ik}-\mu_i)^2,\qquad
+ \hat Y_{ik}=\frac{Y_{ik}-\mu_i}{\sqrt{\sigma_i^2+\epsilon}},\qquad
+ \LN(Y)_{ik}=\gamma_k\hat Y_{ik}+\beta_k,
+\end{equation}
+with $\epsilon=10^{-5}$.
+
+\subsection{Feedforward, attention, feedforward, attention, feedforward}
+We use three feedforward networks and place two attention layers between them, each with its own weights,
+\begin{equation}
+ (f_1,\ldots,f_5)=\left(\mlp^{(1)},\attn^{(1)},\mlp^{(2)},\attn^{(2)},\mlp^{(3)}\right).
+\end{equation}
+Each of these five sublayers reads a normalized copy of its input and adds its output back,
+\begin{equation}
+ Y^{(0)}=X,\qquad
+ Y^{(n)}=Y^{(n-1)}+f_n\!\left(\LN^{(n)}\big(Y^{(n-1)}\big)\right),
+\end{equation}
+where each $\LN^{(n)}$ has its own $\gamma^{(n)}$ and $\beta^{(n)}$. A final normalization gives the scores for the next character,
+\begin{equation}
+ G=\LN^{(6)}\big(Y^{(5)}\big),\qquad
+ L=GW_{\out},\qquad
  p_{ic}\equiv p(c_{i+1}=c|c_1,\ldots,c_i)
  =\frac{\exp L_{ic}}{\sum_{c'}\exp L_{ic'}}.
-\end{align}
+\end{equation}
 
 \section{Backpropagation}
 We draw $B=16$ strings of length $T+1=257$. Let $y_{bi}$ be the $(i+1)$th character in the $b$th string. Averaging the negative log likelihood over all $BT$ predictions gives us
@@ -70,7 +96,16 @@ For simplicity, we drop the index $b$ below. For any $Y=XW$, applying the chain 
  \grad W=\sum_b X_b^\top\grad Y_b,\qquad
  \grad X=\grad Y W^\top.
 \end{equation}
-This gives us all the weight derivatives. Working backwards from $L$, we have $\grad G=\grad L W_{\out}^\top$. For an attention layer $O=\attn(Y)$, given $\grad O$,
+This gives us all the weight derivatives. Working backwards from $L$, we have $\grad G=\grad L W_{\out}^\top$. For a normalization $O=\LN(Y)$, given $\grad O$,
+\begin{align}
+ \grad\gamma_k&=\sum_{b,i}\grad O_{ik}\hat Y_{ik},\qquad
+ \grad\beta_k=\sum_{b,i}\grad O_{ik},\qquad
+ \grad{\hat Y}_{ik}=\gamma_k\grad O_{ik},\\
+ \grad Y_{ik}&=\frac{1}{\sqrt{\sigma_i^2+\epsilon}}\left(\grad{\hat Y}_{ik}
+ -\frac1d\sum_l\grad{\hat Y}_{il}
+ -\hat Y_{ik}\,\frac1d\sum_l\grad{\hat Y}_{il}\hat Y_{il}\right).
+\end{align}
+For an attention layer $O=\attn(Y)$, given $\grad O$,
 \begin{equation}
  \grad U=\grad O W_o^\top,\qquad
  \grad A=\grad U V^\top,\qquad
@@ -86,14 +121,20 @@ In particular, $\grad S_{ij}=0$ for $j>i$. Finally,
 \begin{align}
  \grad Q&=\frac{\grad S K}{\sqrt d},\qquad
  \grad K=\frac{\grad S^\top Q}{\sqrt d},\\
- \grad Y&=\grad O+\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
+ \grad Y&=\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
 \end{align}
-The first term in $\grad Y$ comes from the residual connection. Taking $(Y,O)=(F,G)$ for the second attention layer gives $\grad F$. For the feedforward network,
-\begin{align}
- \grad R&=(\grad F W_2^\top)\odot(1-Z^2),\\
- \grad H&=\grad F+\grad R W_1^\top,
-\end{align}
-where $\odot$ denotes element-wise multiplication. The first term in $\grad H$ comes from adding $H$ to $ZW_2$. Taking $(Y,O)=(X,H)$ for the first attention layer gives $\grad X$.
+For a feedforward network $O=\mlp(Y)$,
+\begin{equation}
+ \grad R=(\grad O W_{\rm down}^\top)\odot(1-Z^2),\qquad
+ \grad Y=\grad R W_{\rm up}^\top,
+\end{equation}
+where $\odot$ denotes element-wise multiplication. The final normalization gives $\grad Y^{(5)}$ from $\grad G$. Since $Y^{(n-1)}$ enters $Y^{(n)}$ both directly and through $f_n\circ\LN^{(n)}$, applying the two rules above in turn gives
+\begin{equation}
+ \grad Y^{(n-1)}=\grad Y^{(n)}
+ +\left(\frac{\partial\,(f_n\circ\LN^{(n)})}{\partial Y}\right)^{\!\top}\grad Y^{(n)},
+ \qquad n=5,4,\ldots,1,
+\end{equation}
+where the first term comes from the residual connection. This ends with $\grad X=\grad Y^{(0)}$.
 Summing over occurrences of the same character or the same position, respectively,
 \begin{equation}
  \grad E_c=\sum_{b,i\,:\,c_{bi}=c}\grad X_{bi},\qquad
@@ -103,14 +144,16 @@ Summing over occurrences of the same character or the same position, respectivel
 \section{Training}
 For $C=256$ characters and a hidden layer of size $h=512$, the total number of free parameters is
 \begin{equation}
- N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1)},\attn^{(2)}}
- +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=360,448.
+ N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1,2)}}
+ +\underbrace{6dh}_{\mlp^{(1,2,3)}}+\underbrace{12d}_{\gamma^{(1\ldots6)},\beta^{(1\ldots6)}}
+ +\underbrace{dC}_{W_{\out}}=624{,}128.
 \end{equation}
 For a weight matrix $W$ with $m$ rows, we initialize each element independently as
 \begin{equation}
  W_{ij}\sim\mathcal N(0,1/m),\qquad E_{ij}\sim\mathcal N(0,0.2^2),
- \qquad P_{ij}\sim\mathcal N(0,0.02^2).
+ \qquad P_{ij}\sim\mathcal N(0,0.02^2),
 \end{equation}
+and start every normalization at $\gamma=1$, $\beta=0$.
 We can check the above derivatives by varying one parameter $\theta$ at a time on a smaller network and comparing $\grad\theta$ with
 \begin{equation}
  \frac{\mathcal L(\theta+\epsilon)-\mathcal L(\theta-\epsilon)}{2\epsilon},

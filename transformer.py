@@ -1,4 +1,6 @@
-"""A byte-level decoder (attention, MLP, attention) with explicit derivatives.
+"""A byte-level decoder (MLP, attention, MLP, attention, MLP) with explicit derivatives.
+
+Each sublayer reads a LayerNorm of the residual stream and adds its output back to it.
 
 Running this file trains the model and saves the best weights to model.npz.
 generate.py loads them back to sample text, so recall never needs retraining.
@@ -25,6 +27,9 @@ eval_interval = 500
 eval_windows = 512  # Fixed windows drawn once from each split for every evaluation.
 temperature = 0.7  # Default for generate.py. Lower values loop on "the the the".
 vocab_size = 256  # Every UTF-8 byte is a token.
+# The sublayers in order, each as (kind, index among layers of that kind).
+layers = (('mlp', 1), ('attention', 1), ('mlp', 2), ('attention', 2), ('mlp', 3))
+norm_eps = 1e-5  # Added to the variance in every LayerNorm.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
 text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
 model_file = Path(__file__).with_name('model.npz')
@@ -66,12 +71,18 @@ def initialize_parameters(rng, vocab_size, T, d, h):
     def matrix(m, n):
         return rng.standard_normal((m, n)) / np.sqrt(m)
 
-    return dict(E=rng.normal(0, 0.2, (vocab_size, d)),
-                P=rng.normal(0, 0.02, (T, d)),
-                W_q1=matrix(d, d), W_k1=matrix(d, d), W_v1=matrix(d, d), W_o1=matrix(d, d),
-                W_1=matrix(d, h), W_2=matrix(h, d),
-                W_q2=matrix(d, d), W_k2=matrix(d, d), W_v2=matrix(d, d), W_o2=matrix(d, d),
-                W_out=matrix(d, vocab_size))
+    p = dict(E=rng.normal(0, 0.2, (vocab_size, d)), P=rng.normal(0, 0.02, (T, d)))
+    for n, (kind, i) in enumerate(layers, 1):
+        p[f'gamma{n}'], p[f'beta{n}'] = np.ones(d), np.zeros(d)  # LayerNorm n
+        if kind == 'mlp':
+            p[f'W_up{i}'], p[f'W_down{i}'] = matrix(d, h), matrix(h, d)
+        else:
+            for name in 'qkvo':
+                p[f'W_{name}{i}'] = matrix(d, d)
+    final = len(layers) + 1
+    p[f'gamma{final}'], p[f'beta{final}'] = np.ones(d), np.zeros(d)
+    p['W_out'] = matrix(d, vocab_size)
+    return p
 
 
 def softmax(x):
@@ -79,15 +90,29 @@ def softmax(x):
     return z / z.sum(axis=-1, keepdims=True)
 
 
+def layer_norm(y, p, n):
+    """Normalize each row to zero mean and unit variance, then scale and shift."""
+    centered = y - y.mean(axis=-1, keepdims=True)
+    inv_std = 1 / np.sqrt((centered**2).mean(axis=-1, keepdims=True) + norm_eps)
+    y_hat = centered * inv_std
+    return y_hat * p[f'gamma{n}'] + p[f'beta{n}'], (y_hat, inv_std)
+
+
 def attention(x, p, layer):
-    """Causal self-attention with a residual connection, x + A V W_o."""
+    """Causal self-attention, A V W_o. The caller adds the residual."""
     T = x.shape[1]
     q, k, v = (x @ p[f'W_{n}{layer}'] for n in 'qkv')
     scores = q @ k.swapaxes(1, 2) / np.sqrt(q.shape[-1])  # (B, T, T)
     mask = np.triu(np.full((T, T), -np.inf), k=1)
     a = softmax(scores + mask)
     u = a @ v
-    return x + u @ p[f'W_o{layer}'], (x, q, k, v, a, u)
+    return u @ p[f'W_o{layer}'], (x, q, k, v, a, u)
+
+
+def mlp(x, p, i):
+    """The same tanh network on every row, tanh(x W_up) W_down. The caller adds the residual."""
+    z = np.tanh(x @ p[f'W_up{i}'])
+    return z @ p[f'W_down{i}'], (x, z)
 
 
 def forward(tokens, p):
@@ -101,13 +126,16 @@ def forward(tokens, p):
         Embeddings and weight matrices.
     """
     T = tokens.shape[1]
-    x = p['E'][tokens] + p['P'][:T]  # (B, T, d)
-    h, attention1 = attention(x, p, 1)  # Layer 1: attention
-    z = np.tanh(h @ p['W_1'])  # Layer 2: MLP
-    f = h + z @ p['W_2']
-    g, attention2 = attention(f, p, 2)  # Layer 3: attention
+    y = p['E'][tokens] + p['P'][:T]  # (B, T, d), the residual stream
+    caches = []
+    for n, (kind, i) in enumerate(layers, 1):
+        normed, norm_cache = layer_norm(y, p, n)
+        out, cache = sublayers[kind](normed, p, i)
+        y = y + out
+        caches.append((norm_cache, cache))
+    g, final_cache = layer_norm(y, p, len(layers) + 1)
     logits = g @ p['W_out']  # (B, T, vocabulary)
-    return logits, (tokens, attention1, h, z, attention2, g)
+    return logits, (tokens, caches, final_cache, g)
 
 
 def cross_entropy(logits, y):
@@ -135,6 +163,25 @@ def outer_sum(left, right):
     return left.reshape(-1, left.shape[-1]).T @ right.reshape(-1, right.shape[-1])
 
 
+def layer_norm_backward(dout, cache, p, n, grads):
+    """Store the gain and shift derivatives in grads and return d(loss)/d(input)."""
+    y_hat, inv_std = cache
+    grads[f'gamma{n}'] = (dout * y_hat).reshape(-1, y_hat.shape[-1]).sum(axis=0)
+    grads[f'beta{n}'] = dout.reshape(-1, dout.shape[-1]).sum(axis=0)
+    dy_hat = dout * p[f'gamma{n}']
+    return inv_std * (dy_hat - dy_hat.mean(axis=-1, keepdims=True)
+                      - y_hat * (dy_hat * y_hat).mean(axis=-1, keepdims=True))
+
+
+def mlp_backward(dout, cache, p, i, grads):
+    """Store the MLP weight derivatives in grads and return d(loss)/d(input)."""
+    x, z = cache
+    grads[f'W_down{i}'] = outer_sum(z, dout)
+    dr = (dout @ p[f'W_down{i}'].T) * (1 - z**2)
+    grads[f'W_up{i}'] = outer_sum(x, dr)
+    return dr @ p[f'W_up{i}'].T
+
+
 def attention_backward(dout, cache, p, layer, grads):
     """Store the attention weight derivatives in grads and return d(loss)/d(input)."""
     x, q, k, v, a, u = cache
@@ -148,7 +195,7 @@ def attention_backward(dout, cache, p, layer, grads):
     dq = ds @ k
     dk = ds.swapaxes(1, 2) @ q
 
-    dx = dout.copy()  # Identity path through the residual connection.
+    dx = 0
     for n, derivative in [('q', dq), ('k', dk), ('v', dv)]:
         grads[f'W_{n}{layer}'] = outer_sum(x, derivative)
         dx += derivative @ p[f'W_{n}{layer}'].T
@@ -156,25 +203,28 @@ def attention_backward(dout, cache, p, layer, grads):
 
 
 def backward(dlogits, cache, p):
-    """Propagate the mean loss gradient back through all three residual layers."""
-    tokens, attention1, h, z, attention2, g = cache
+    """Propagate the mean loss gradient back through every residual sublayer."""
+    tokens, caches, final_cache, g = cache
     grads = {}
 
     grads['W_out'] = outer_sum(g, dlogits)
-    dg = dlogits @ p['W_out'].T
-    df = attention_backward(dg, attention2, p, 2, grads)
+    dy = layer_norm_backward(dlogits @ p['W_out'].T, final_cache, p, len(layers) + 1, grads)
+    for n in range(len(layers), 0, -1):
+        kind, i = layers[n - 1]
+        norm_cache, sublayer_cache = caches[n - 1]
+        dnormed = sublayer_backwards[kind](dy, sublayer_cache, p, i, grads)
+        dy = dy + layer_norm_backward(dnormed, norm_cache, p, n, grads)  # + residual path
 
-    grads['W_2'] = outer_sum(z, df)
-    dz_in = (df @ p['W_2'].T) * (1 - z**2)
-    grads['W_1'] = outer_sum(h, dz_in)
-    dh = df + dz_in @ p['W_1'].T
-
-    dx = attention_backward(dh, attention1, p, 1, grads)
+    dx = dy
     grads['E'] = np.zeros_like(p['E'])
     np.add.at(grads['E'], tokens, dx)  # Repeated indices must accumulate.
     grads['P'] = np.zeros_like(p['P'])
     grads['P'][:tokens.shape[1]] = dx.sum(axis=0)
     return grads
+
+
+sublayers = dict(mlp=mlp, attention=attention)
+sublayer_backwards = dict(mlp=mlp_backward, attention=attention_backward)
 
 
 def learning_rate_at(step):
@@ -220,7 +270,7 @@ def gradient_check():
             numeric[i] = (plus - minus) / (2 * eps)
         g = grads[name]
         error = np.linalg.norm(g - numeric) / (np.linalg.norm(g) + np.linalg.norm(numeric))
-        print(f'{name:5} relative gradient error {error:.3e}')
+        print(f'{name:7} relative gradient error {error:.3e}')
         if not (error < 1e-5 and np.linalg.norm(g) > 0):
             raise ArithmeticError(f'Gradient check failed for {name}')
 
@@ -302,7 +352,8 @@ def load_model(path=model_file):
         p = {name: f[name] for name in f.files if name != 'config'}
     names = initialize_parameters(np.random.default_rng(0), 1, 1, 1, 1).keys()
     if missing := [name for name in names if name not in p]:
-        raise KeyError(f'{path} is missing {", ".join(missing)}')
+        raise KeyError(f'{path} is missing {", ".join(missing)}: it was trained with an '
+                       'older architecture. Retrain with ./train.sh train or ./train.sh submit')
     return p, info
 
 
@@ -337,7 +388,7 @@ if __name__ == '__main__':
     gradient_check()
     train_data, val_data = load_splits()
     params, history, best_step, best_loss = train(train_data, val_data)
-    info = dict(context_length=context_length, embedding_dim=embedding_dim,
+    info = dict(layers=[kind for kind, _ in layers], context_length=context_length, embedding_dim=embedding_dim,
                 hidden_dim=hidden_dim, vocab_size=vocab_size, batch_size=batch_size,
                 learning_rate=learning_rate, warmup_steps=warmup_steps,
                 min_lr_fraction=min_lr_fraction, n_iterations=n_iterations,

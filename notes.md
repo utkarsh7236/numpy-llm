@@ -11,14 +11,14 @@ Whenever the architecture, data, tokenization or training math changes:
 
 ## Current model
 
-- Layers: embeddings → causal self-attention → tanh MLP (64 → 128 → 64) → causal self-attention → output projection. Every layer has a residual connection. No LayerNorm.
+- Layers (since 2026-12-21, "three MLPs and LayerNorm"): embeddings → MLP 1 → attention 1 → MLP 2 → attention 2 → MLP 3 → LayerNorm → output projection. Each of the five sublayers is pre-norm, `Y + f(LN(Y))`, with its own LayerNorm gain and shift. MLPs are tanh, 128 → 512 → 128; attention is single-head and causal.
 - Tokens: UTF-8 bytes, `C = 256`. Context `T = 256`, `d = 128`, `h = 512`.
-- Parameters: **360,448** (≈360K) = `(C+T)d` 65,536 + `8d²` 131,072 + `2dh` 131,072 + `dC` 32,768. 2.9 MB as float64.
+- Parameters: **624,128** = `(C+T)d` 65,536 + `8d²` 131,072 + `6dh` 393,216 + `12d` 1,536 (LayerNorm) + `dC` 32,768. 5.0 MB as float64.
 - Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics.
 - Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.003 over 200 steps, then follows a cosine down to 0.0003. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 14 min on an M3 Pro at T=64; slower at T=256.
 - Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `generate.py` loads it to sample, with no retraining.
 - Run: `./train.sh` (train, then sample), `./train.sh train`, `./train.sh submit` (PBS on ricky2, then watch it), `./train.sh watch [job]`, `./run.sh` (chat with `model.npz`). Training is drawn live by `train_display.py`. Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
-- Latest result (`model.npz`: T=64, trained on chat + astrophysics; T=256 not yet trained): **1.815 nats/byte on chat** and **1.610 on astrophysics** validation text (8,192 bytes each, full context); 1.750 on the in-training 512 windows of the mixed `val.txt`.
+- Latest result: `model.npz` is the **old** attention–MLP–attention model at T=256 (PBS job 46491, 2026-12-21): 1.612 nats/byte on the in-training 512 windows of the mixed `val.txt`, best at the last step. The current code cannot load it; the new architecture has not been fully trained.
 
 ## Log
 
@@ -258,3 +258,19 @@ The model trades 0.07 nats/byte on chat for 0.31 on astrophysics. Samples in `re
 - `./train.sh watch 777.bob2` against a stub `qstat` (Q, then R, then F) showed "queued in jupiterq for 1:35 · Not Running: …", then the job's log live, then "job 777.bob2 finished", and exited 0.
 - Piped output is the old plain format; `watch | head` exits quietly; `./train.sh nope` prints the usage line and exits 2.
 - **Not yet tested against a real PBS job.**
+
+### 2026-12-21: three MLPs sandwiching the attention layers, with LayerNorm (Claude)
+
+**Asked:** add two more MLP layers and sandwich them around the appropriate attention and normalization layers; update the README and `transformer.pdf`. This followed job 46491 (old architecture, T=256, 35,000 steps in 7,953 s, best val 1.6118 at step 35,000) and a chat sample that stayed English but off-topic for "spectral sirens".
+
+**Interpretation:** the two attention layers are sandwiched between three MLPs (MLP, Attn, MLP, Attn, MLP). There was no normalization before, so this adds a pre-norm LayerNorm (learned γ, β) before each sublayer, plus a final one before `W_out`: the standard GPT-2-style placement. The residual moved out of `attention()` into the forward loop.
+
+**Changes**
+- `transformer.py`: new `layers` tuple and `norm_eps = 1e-5`; `layer_norm`/`layer_norm_backward`, `mlp`/`mlp_backward`; `attention` returns `A V W_o` without the residual; `forward`/`backward` loop over `layers`. Weight names: `W_up{1,2,3}`, `W_down{1,2,3}` (were `W_1`, `W_2`), `gamma{1..6}`, `beta{1..6}`; attention names unchanged. `model.npz` `config` gains `layers`. `load_model` now says to retrain when the weights are from an older architecture. Hyperparameters unchanged (lr 0.003 was tuned without LayerNorm, not retuned).
+- `generate.py`: reads h from `W_up1`.
+- `transformer.tex`: separate attention, MLP and LayerNorm subsections; residual stream `Y^(n)`; LayerNorm backward; N = 624,128. ricky2 has no LaTeX (no `pdflatex`/`latexmk`, no module), so `transformer.pdf` (4 pages) was built with a standalone `tectonic` 0.15.0 binary downloaded with the user's permission to the session scratchpad (not kept): `tectonic transformer.tex` in a scratch copy, no warnings after splitting two overfull lines, pages checked by eye. `latexmk -pdf transformer.tex && latexmk -c` still works where LaTeX is installed.
+- `README.md`: architecture text, diagram and parameter table; training time and bytes seen (35,000 × 16 × 256 = 143M bytes, about 2%; the old "36M, 0.5%" was for T=64); results note that `model.npz` is the old architecture.
+
+**Checks:** gradient check passes for all 29 arrays (largest relative error 1.9e-7, on `E`), causality check passes. Step time at B=16, T=256, 8 threads on the ricky2 login node: 0.35 s (old model: 0.22 s on a compute node), so 35,000 steps ≈ 3.5–4 h; the 6 h PBS walltime still fits.
+
+Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so the cosine decay is compressed into 1,500 steps): validation 2.659 / 2.379 / **2.152** at steps 500 / 1,000 / 1,500, with no instability at lr 0.003. Job 46491 (old model, full 35,000-step schedule) had 2.702 / 2.547 / 2.435 at the same steps. The new model is ahead, but part of that gap is the faster decay, so this is a stability check, not a fair comparison. **Next:** `./train.sh submit` for the full run.

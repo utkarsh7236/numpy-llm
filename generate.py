@@ -58,7 +58,7 @@ def main():
 
     params, info = transformer.load_model(args.model)
     T, d = params['P'].shape
-    print(f"Loaded {args.model}: T={T}, d={d}, h={params['W_1'].shape[1]}, "
+    print(f"Loaded {args.model}: T={T}, d={d}, h={params['W_up1'].shape[1]}, "
           f"{sum(w.size for w in params.values()):,} parameters, "
           f"validation loss {info['val_loss']:.3f} at step {info['best_step']:,}\n")
 

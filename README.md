@@ -4,43 +4,69 @@ A small byte-level language model written from scratch in numpy, with every deri
 
 ## Architecture
 
-Three residual layers: causal self-attention, a tanh MLP, then causal self-attention again. Each attention layer has a single head, and there is no LayerNorm. Every UTF-8 byte is a token, so any text can be encoded.
+Five residual sublayers: three tanh MLPs with the two causal self-attention layers sandwiched between them (MLP, attention, MLP, attention, MLP). Each sublayer reads a LayerNorm of the residual stream and adds its output back to it ("pre-norm"), and a final LayerNorm comes before the output projection. Each attention layer has a single head. Every UTF-8 byte is a token, so any text can be encoded.
 
 ```
     text → UTF-8 bytes; the model reads the last 256    c_1 … c_256, each in 0…255
                   │
     ┌─────────────▼─────────────┐
-    │  embed     X = E[c] + P   │             E: 256×128   P: 256×128
+    │  embed    Y0 = E[c] + P   │             E: 256×128   P: 256×128
     └─────────────┬─────────────┘
-                  │ X  (256×128)
+                  │ Y0  (256×128)
       ┌───────────┤
       │ ┌─────────▼─────────────────────┐
+      │ │  LayerNorm  γ⊙(Y−μ)/σ + β     │     γ, β: 128 each
+      │ ├───────────────────────────────┤
+      │ │  MLP 1                        │     W_up1: 128×512   W_down1: 512×128
+      │ │  tanh(Y W_up) W_down          │
+      │ └─────────┬─────────────────────┘
+      └──────────(+)   Y1 = Y0 + MLP1(LN1(Y0))
+                  │ Y1  (256×128)
+      ┌───────────┤
+      │ ┌─────────▼─────────────────────┐
+      │ │  LayerNorm  γ⊙(Y−μ)/σ + β     │     γ, β: 128 each
+      │ ├───────────────────────────────┤
       │ │  causal self-attention 1      │     W_q1 W_k1 W_v1 W_o1: 128×128 each
       │ │  softmax(QKᵀ/√d + mask) V W_o │
       │ └─────────┬─────────────────────┘
-      └──────────(+)   H = X + Attn1(X)
-                  │ H  (256×128)
+      └──────────(+)   Y2 = Y1 + Attn1(LN2(Y1))
+                  │ Y2  (256×128)
       ┌───────────┤
       │ ┌─────────▼─────────────────────┐
-      │ │  MLP   tanh(H W_1) W_2        │     W_1: 128×512   W_2: 512×128
+      │ │  LayerNorm  γ⊙(Y−μ)/σ + β     │     γ, β: 128 each
+      │ ├───────────────────────────────┤
+      │ │  MLP 2                        │     W_up2: 128×512   W_down2: 512×128
+      │ │  tanh(Y W_up) W_down          │
       │ └─────────┬─────────────────────┘
-      └──────────(+)   F = H + MLP(H)
-                  │ F  (256×128)
+      └──────────(+)   Y3 = Y2 + MLP2(LN3(Y2))
+                  │ Y3  (256×128)
       ┌───────────┤
       │ ┌─────────▼─────────────────────┐
+      │ │  LayerNorm  γ⊙(Y−μ)/σ + β     │     γ, β: 128 each
+      │ ├───────────────────────────────┤
       │ │  causal self-attention 2      │     W_q2 W_k2 W_v2 W_o2: 128×128 each
       │ │  softmax(QKᵀ/√d + mask) V W_o │
       │ └─────────┬─────────────────────┘
-      └──────────(+)   G = F + Attn2(F)
-                  │ G  (256×128)
+      └──────────(+)   Y4 = Y3 + Attn2(LN4(Y3))
+                  │ Y4  (256×128)
+      ┌───────────┤
+      │ ┌─────────▼─────────────────────┐
+      │ │  LayerNorm  γ⊙(Y−μ)/σ + β     │     γ, β: 128 each
+      │ ├───────────────────────────────┤
+      │ │  MLP 3                        │     W_up3: 128×512   W_down3: 512×128
+      │ │  tanh(Y W_up) W_down          │
+      │ └─────────┬─────────────────────┘
+      └──────────(+)   Y5 = Y4 + MLP3(LN5(Y4))
+                  │ Y5  (256×128)
     ┌─────────────▼─────────────┐
+    │  LayerNorm 6   G = LN(Y5) │             γ, β: 128 each
     │  unembed   L = G W_out    │             W_out: 128×256
     └─────────────┬─────────────┘
                   │ L  (256×256)
        softmax → p(next byte) at each of the 256 positions
 ```
 
-The mask stops each position from attending to later ones, so one window of 256 bytes trains 256 next-byte predictions at once.
+The mask stops each position from attending to later ones, so one window of 256 bytes trains 256 next-byte predictions at once. The MLPs act on each position separately, so the first one, before any attention, can only transform each byte and position on its own.
 
 | Size | Symbol | Value |
 |---|---|---|
@@ -53,13 +79,13 @@ The mask stops each position from attending to later ones, so one window of 256 
 |---|---|---:|
 | `E` byte embeddings | 256 × 128 | 32,768 |
 | `P` position embeddings | 256 × 128 | 32,768 |
-| Attention 1: `W_q1`, `W_k1`, `W_v1`, `W_o1` | 4 × (128 × 128) | 65,536 |
-| MLP: `W_1`, `W_2` | 128 × 512, 512 × 128 | 131,072 |
-| Attention 2: `W_q2`, `W_k2`, `W_v2`, `W_o2` | 4 × (128 × 128) | 65,536 |
+| MLP 1, 2, 3: `W_up1…3`, `W_down1…3` | 3 × (128 × 512 + 512 × 128) | 393,216 |
+| Attention 1, 2: `W_q1…W_o2` | 8 × (128 × 128) | 131,072 |
+| LayerNorm 1–6: `gamma1…6`, `beta1…6` | 12 × 128 | 1,536 |
 | `W_out` | 128 × 256 | 32,768 |
-| **Total** | | **360,448** |
+| **Total** | | **624,128** |
 
-Saved as float64, the weights take 2.9 MB.
+Saved as float64, the weights take 5.0 MB.
 
 ## Usage
 
@@ -91,10 +117,10 @@ The model's sizes are read from the saved weights, so changing the hyperparamete
 | Setting | Value |
 |---|---|
 | Batch | 16 windows of 257 bytes |
-| Steps | 35,000 (36M bytes, about 0.5% of `train.txt`) |
+| Steps | 35,000 (143M bytes, about 2% of `train.txt`) |
 | Optimizer | Adam; learning rate warms up to 0.003 over 200 steps, then decays along a cosine to 0.0003 |
 | Evaluation | every 500 steps, on the same 512 windows from each split |
-| Time | about 14 minutes on an M3 Pro at T=64; at T=256 about 0.22 s/step on ricky2 with 8 threads, so roughly 2–2.5 hours |
+| Time | about 0.35 s/step on the ricky2 login node with 8 threads, so roughly 3.5–4 hours (the earlier attention–MLP–attention model took 2.2 hours at 0.22 s/step on a compute node) |
 
 ## Results
 
@@ -105,7 +131,9 @@ Validation loss on 8,192 held-out bytes, each predicted from the 64 bytes before
 | Original settings: T=10, d=64, h=128, B=8, constant learning rate 0.002 | 82,560 | 5,000 steps, 13 s | 2.47 |
 | Original settings, trained longer | 82,560 | 80,000 steps, about 1.5 min | 2.19 |
 | Tuned settings with T=64, chat data only | 335,872 | 35,000 steps, about 14 min | **1.74** |
-| Same, chat + astrophysics data (the current `model.npz`) | 335,872 | 35,000 steps, about 14 min | 1.82 chat / **1.61** astro |
+| Same, chat + astrophysics data | 335,872 | 35,000 steps, about 14 min | 1.82 chat / **1.61** astro |
+
+The attention–MLP–attention model was then trained at T=256 (360,448 parameters, PBS job 46491, 2.2 hours): its lowest loss on the 512 mixed validation windows used during training was 1.612 at the last step. That is the `model.npz` in the repo. **The current code (three MLPs and LayerNorm) has not been fully trained yet**, and it cannot load that `model.npz`: retrain with `./train.sh submit`.
 
 The original settings level off near 2.2 within a couple of minutes, and with a constant learning rate they get worse if trained longer: by 450,000 steps the loss has risen by about 0.6. The rest of the improvement comes from the new settings: a 64-byte context, a wider model, and a learning rate that warms up and then decays. The tuning runs are in [notes.md](notes.md).
 
