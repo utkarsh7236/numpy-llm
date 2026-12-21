@@ -16,6 +16,7 @@ batch_size = 8
 learning_rate = 0.002
 n_iterations = 5_000
 eval_interval = 50
+eval_windows = 512  # Fixed windows drawn once from each split for every evaluation.
 temperature = 0.3
 vocab_size = 256  # Every UTF-8 byte is a token.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
@@ -111,6 +112,13 @@ def cross_entropy(logits, y):
     ds = np.exp(log_probs)
     ds[target] -= 1  # softmax minus one-hot targets
     return loss, ds.reshape(logits.shape) / y.size
+
+
+def evaluate(p, x, y, chunk=256):
+    """Mean cross-entropy over many windows, in chunks to bound memory."""
+    total = sum(cross_entropy(forward(x[i:i+chunk], p)[0], y[i:i+chunk])[0] * y[i:i+chunk].size
+                for i in range(0, len(x), chunk))
+    return total / y.size
 
 
 def outer_sum(left, right):
@@ -216,7 +224,7 @@ def train(train_data, val_data):
     rng = np.random.default_rng(seed)
     p = initialize_parameters(rng, vocab_size, context_length, embedding_dim, hidden_dim)
     print('Trainable parameters:', sum(w.size for w in p.values()))
-    fixed = [get_batch(part, rng) for part in (train_data, val_data)]
+    fixed = [get_batch(part, rng, eval_windows) for part in (train_data, val_data)]
     m = {name: np.zeros_like(w) for name, w in p.items()}
     v = {name: np.zeros_like(w) for name, w in p.items()}
     best_loss = np.inf
@@ -225,7 +233,7 @@ def train(train_data, val_data):
     try:
         for step in range(n_iterations + 1):
             if step % eval_interval == 0 or step == n_iterations:
-                tr, val = [cross_entropy(forward(x, p)[0], y)[0] for x, y in fixed]
+                tr, val = [evaluate(p, x, y) for x, y in fixed]
                 if val < best_loss:
                     best_loss, best_step = val, step
                     best = {name: w.copy() for name, w in p.items()}
@@ -302,7 +310,7 @@ if __name__ == '__main__':
     info = dict(context_length=context_length, embedding_dim=embedding_dim,
                 hidden_dim=hidden_dim, vocab_size=vocab_size, batch_size=batch_size,
                 learning_rate=learning_rate, n_iterations=n_iterations,
-                last_eval_step=int(history[-1, 0]), seed=seed,
+                last_eval_step=int(history[-1, 0]), eval_windows=eval_windows, seed=seed,
                 best_step=int(best_step), val_loss=float(best_loss),
                 data=str(text_file) if text_file else 'training/train.txt')
     save_model(model_file, params, info)
