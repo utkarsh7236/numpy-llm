@@ -1,4 +1,4 @@
-"""A character-level decoder (attention, MLP, attention) with explicit derivatives."""
+"""A byte-level decoder (attention, MLP, attention) with explicit derivatives."""
 
 from pathlib import Path
 import numpy as np
@@ -12,25 +12,24 @@ learning_rate = 0.002
 n_iterations = 5_000
 eval_interval = 50
 temperature = 0.3
-text_file = None  # Defaults to sample.txt beside this script. Set a UTF-8 path to override.
+vocab_size = 256  # Every UTF-8 byte is a token.
+data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
+text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
 
 
-def encode(text, stoi):
-    """Convert characters to indices without silently dropping unknowns."""
-    unknown = sorted(set(text) - stoi.keys())
-    if unknown:
-        raise ValueError(f"Characters outside the vocabulary: {unknown!r}")
-    return np.array([stoi[c] for c in text], dtype=int)
+def encode(text):
+    """Convert text to UTF-8 bytes, so every string is in the vocabulary."""
+    return np.frombuffer(text.encode('utf-8'), dtype=np.uint8).astype(int)
 
 
-def decode(tokens, chars):
-    return ''.join(chars[i] for i in tokens)
+def decode(tokens):
+    return bytes(int(t) for t in tokens).decode('utf-8', errors='replace')
 
 
 def get_batch(data, rng):
-    """Draw windows of T + 1 characters from one split only."""
+    """Draw windows of T + 1 bytes from one split only."""
     starts = rng.integers(len(data) - context_length, size=batch_size)
-    windows = data[starts[:, None] + np.arange(context_length + 1)]
+    windows = data[starts[:, None] + np.arange(context_length + 1)].astype(int)
     return windows[:, :-1], windows[:, 1:]
 
 
@@ -157,7 +156,7 @@ def adam(p, grads, m, v, step):
 
 
 def gradient_check():
-    """Compare every derivative on a tiny repeated-character batch."""
+    """Compare every derivative on a tiny repeated-token batch."""
     p = initialize_parameters(np.random.default_rng(7), 4, 4, 3, 5)
     tokens = np.array([[0, 1, 0, 2], [3, 2, 1, 1]])
     y = np.array([[1, 0, 2, 3], [2, 1, 1, 0]])
@@ -188,17 +187,12 @@ def gradient_check():
     print('Causality check passed')
 
 
-def train(text):
-    chars = sorted(set(text))
-    stoi = {c: i for i, c in enumerate(chars)}
-    data = encode(text, stoi)
-    split = int(0.9 * len(data))
-    train_data, val_data = data[:split], data[split:]
+def train(train_data, val_data):
     if min(len(train_data), len(val_data)) <= context_length:
-        raise ValueError("Each split needs at least context_length + 1 characters.")
+        raise ValueError("Each split needs at least context_length + 1 bytes.")
 
     rng = np.random.default_rng(seed)
-    p = initialize_parameters(rng, len(chars), context_length, embedding_dim, hidden_dim)
+    p = initialize_parameters(rng, vocab_size, context_length, embedding_dim, hidden_dim)
     print('Trainable parameters:', sum(w.size for w in p.values()))
     fixed = [get_batch(part, rng) for part in (train_data, val_data)]
     m = {name: np.zeros_like(w) for name, w in p.items()}
@@ -224,33 +218,41 @@ def train(text):
             raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
         adam(p, grads, m, v, step + 1)
     print(f'Lowest validation loss at step {best_step}: {best_loss:.4f}')
-    return best, stoi, chars, np.array(history)
+    return best, np.array(history)
 
 
 def generate(prompt, n_tokens=200, temperature=temperature):
-    """Sample from the trained model using only the most recent context."""
+    """Sample bytes from the trained model using only the most recent context."""
     if not prompt or temperature <= 0:
         raise ValueError('Provide a nonempty prompt and positive temperature.')
-    tokens = encode(prompt, stoi).tolist()
+    tokens = encode(prompt).tolist()
     for _ in range(n_tokens):
         x = np.array([tokens[-context_length:]])
         logits, _ = forward(x, params)
         probs = softmax(logits[0, -1] / temperature)
-        tokens.append(sample_rng.choice(len(chars), p=probs))
-    return decode(tokens, chars)
+        tokens.append(sample_rng.choice(vocab_size, p=probs))
+    return decode(tokens)
 
 
 if __name__ == '__main__':
     import matplotlib.pyplot as plt
 
     gradient_check()
-    path = Path(__file__).with_name('sample.txt') if text_file is None else Path(text_file)
-    text = path.read_text(encoding='utf-8')
-    params, stoi, chars, history = train(text)
+    if text_file is None:
+        if not (data_dir / 'train.txt').exists():
+            raise FileNotFoundError('Run prepare_data.py to fill the training folder.')
+        train_data, val_data = [np.memmap(data_dir / f'{name}.txt', dtype=np.uint8, mode='r')
+                                for name in ('train', 'val')]
+        prompts = ['User: What is the capital of France?\nAssistant:',
+                   'User: Write a short poem about the ocean.\nAssistant:',
+                   'User: Explain gravity to a child.\nAssistant:']
+    else:
+        data = np.memmap(text_file, dtype=np.uint8, mode='r')
+        split = int(0.9 * len(data))
+        train_data, val_data = data[:split], data[split:]
+        prompts = [decode(data[i:i+12]) for i in (0, len(data)//3, 2*len(data)//3)]
+    params, history = train(train_data, val_data)
     sample_rng = np.random.default_rng(seed + 1)
-    prompts = ['The observation of gravitational waves', 'Spectral sirens', 'Hubble parameter']
-    if text_file is not None:
-        prompts = [text[i:i+12] for i in (0, len(text)//3, 2*len(text)//3)]
     samples = []
     for prompt, temp in zip(prompts, [temperature, 0.8, 1.2]):
         samples.append(f'Temperature {temp}\n{generate(prompt, temperature=temp)}')
@@ -261,10 +263,9 @@ if __name__ == '__main__':
     plt.plot(history[:, 0], history[:, 1], label='Training')
     plt.plot(history[:, 0], history[:, 2], label='Validation')
     plt.xlabel('Gradient steps')
-    plt.ylabel('Cross-entropy (nats per character)')
+    plt.ylabel('Cross-entropy (nats per byte)')
     plt.legend()
     plt.tight_layout()
     plt.savefig('loss.png')
     if plt.get_backend().lower() != "agg":
         plt.show()
-

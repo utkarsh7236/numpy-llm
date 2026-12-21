@@ -21,7 +21,7 @@ c_i&\texttt{H}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}\\
 c_{i+1}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}&\texttt{e}
 \end{array}
 \end{equation}
-We associate a vector of length $d=64$ with each character and each position in the string. Adding the two, we have
+We read the text as UTF-8 bytes and treat each byte as a character, so there are $C=256$ possible characters. We associate a vector of length $d=64$ with each character and each position in the string. Adding the two, we have
 \begin{equation}
  X_i=E_{c_i}+P_i.
 \end{equation}
@@ -101,10 +101,10 @@ Summing over occurrences of the same character or the same position, respectivel
 \end{equation}
 
 \section{Training}
-There are $C=77$ distinct characters in the three papers. For a hidden layer of size $h=128$, the total number of free parameters is
+For $C=256$ characters and a hidden layer of size $h=128$, the total number of free parameters is
 \begin{equation}
  N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1)},\attn^{(2)}}
- +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=59,648.
+ +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=82,560.
 \end{equation}
 For a weight matrix $W$ with $m$ rows, we initialize each element independently as
 \begin{equation}
@@ -118,7 +118,7 @@ We can check the above derivatives by varying one parameter $\theta$ at a time o
 \end{equation}
 
 \subsection{Updating the parameters}
-We use the first $90\%$ of the text for training and the remaining $10\%$ for validation. At each step $t$, we draw a new training batch and compute $g_t=\partial\mathcal L_t/\partial\theta$ at $\theta_{t-1}$. Using Adam with $m_0=v_0=0$, we have
+Our text is one million instruction-following conversations. We hold out a random $10\%$ of them for validation and train on the rest. At each step $t$, we draw a new training batch and compute $g_t=\partial\mathcal L_t/\partial\theta$ at $\theta_{t-1}$. Using Adam with $m_0=v_0=0$, we have
 \begin{align}
  m_t&=0.9m_{t-1}+0.1g_t,& \hat m_t&=\frac{m_t}{1-0.9^t},\\
  v_t&=0.999v_{t-1}+0.001g_t^2,& \hat v_t&=\frac{v_t}{1-0.999^t}.
