@@ -10,7 +10,7 @@ import numpy as np
 
 # Tuned on 2026-12-21 (see notes.md). Training takes about 14 minutes on an M3 Pro.
 seed = 7236
-context_length = 64
+context_length = 256  # Long enough to keep the question in view while answering.
 embedding_dim = 128
 hidden_dim = 512
 batch_size = 16

@@ -1,7 +1,7 @@
 #!/bin/sh
-# ./run.sh                     train, save model.npz, then sample the example prompts
-# ./run.sh train               train and save model.npz only
-# ./run.sh generate [args]     load model.npz and sample (see generate.py --help)
+# ./run.sh            train, save model.npz, then sample the example prompts (up to 2000 bytes each)
+# ./run.sh train      train and save model.npz only
+# To talk to a trained model, use ./chatbot.sh.
 set -e
 cd "$(dirname "$0")"
 
@@ -17,7 +17,6 @@ prepare() {
 
 case "${1:-all}" in
     train) prepare; exec .venv/bin/python transformer.py ;;
-    generate) shift; exec .venv/bin/python generate.py "$@" ;;
-    all) prepare; .venv/bin/python transformer.py; exec .venv/bin/python generate.py ;;
-    *) echo "Usage: ./run.sh [train | generate [message ...] [options]]" >&2; exit 2 ;;
+    all) prepare; .venv/bin/python transformer.py; exec .venv/bin/python generate.py --tokens 2000 ;;
+    *) echo "Usage: ./run.sh [train]    (to chat with a trained model: ./chatbot.sh)" >&2; exit 2 ;;
 esac

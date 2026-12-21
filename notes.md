@@ -12,13 +12,13 @@ Whenever the architecture, data, tokenization or training math changes:
 ## Current model
 
 - Layers: embeddings → causal self-attention → tanh MLP (64 → 128 → 64) → causal self-attention → output projection. Every layer has a residual connection. No LayerNorm.
-- Tokens: UTF-8 bytes, `C = 256`. Context `T = 64`, `d = 128`, `h = 512`.
-- Parameters: **335,872** (≈336K) = `(C+T)d` 40,960 + `8d²` 131,072 + `2dh` 131,072 + `dC` 32,768. 2.7 MB as float64.
-- Data: `training/train.txt` and `training/val.txt`, built by `prepare_data.py` (see 2026-12-20).
-- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.003 over 200 steps, then follows a cosine down to 0.0003. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 14 min on an M3 Pro.
+- Tokens: UTF-8 bytes, `C = 256`. Context `T = 256`, `d = 128`, `h = 512`.
+- Parameters: **360,448** (≈360K) = `(C+T)d` 65,536 + `8d²` 131,072 + `2dh` 131,072 + `dC` 32,768. 2.9 MB as float64.
+- Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics.
+- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.003 over 200 steps, then follows a cosine down to 0.0003. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 14 min on an M3 Pro at T=64; slower at T=256.
 - Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `generate.py` loads it to sample, with no retraining.
-- Run: `./run.sh` (train, then sample), `./run.sh train`, `./run.sh generate "message"`. Creates `.venv` and the training data if missing.
-- Latest result: validation loss **1.737 nats/byte** on 8,192 held-out bytes from full context (1.761 on the in-training 512 windows).
+- Run: `./run.sh` (train, then sample), `./run.sh train`, `./chatbot.sh` (chat with `model.npz`). Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
+- Latest result (`model.npz`: T=64, trained on chat + astrophysics; T=256 not yet trained): **1.815 nats/byte on chat** and **1.610 on astrophysics** validation text (8,192 bytes each, full context); 1.750 on the in-training 512 windows of the mixed `val.txt`.
 
 ## Log
 
@@ -156,3 +156,55 @@ Sampling temperature: at 0.3 and 0.5 the model loops ("the the the", or runs of 
 **Checks:** finite-difference gradient check passes for all 13 arrays (largest relative error 2.8e-8). Causality check passes. Save → load round trip is bit-identical. `generate.py` runs in a separate process from `model.npz`, and errors clearly if the file is missing. `latexmk` gives no overfull or underfull boxes, and all 3 pages were rendered and inspected.
 
 **Run** (`./run.sh train`): 20.6 min while sweeps shared the CPU. An idle-machine timing of 3,500 steps took 82 s, so about 14 min. Best validation **1.761 at step 35,000** (perplexity 5.82; the last step was also the best). On the 8,192-byte full-context metric: **1.737 nats/byte** (2.51 bits/byte), against 2.470 for the old run. `loss.png`: train and validation overlap, one small bump near step 16,500 that recovers, still falling at the end. Samples in `results.txt` (temperature 0.7) are still not coherent, but they are mostly English words, and replies open like answers ("The …", markdown such as `**Term**:`).
+
+### 2026-12-21: chatbot.sh, 1,000-byte default (Claude)
+
+Asked: default to 1,000 sampled tokens (Utkarsh finds `--raw` with long samples reads best), and replace `./run.sh generate` with an interactive `./chatbot.sh`. No multi-turn memory yet.
+
+- `generate.py`: `--tokens` default 200 → 1000. New `--chat`: loads the model once, then loops reading a line from the terminal and printing a reply; an empty line, `exit`/`quit` or Ctrl-D ends it. Each message is wrapped as `User: …\nAssistant:` on its own, with no earlier turns in the prompt (the 64-byte context could not hold them anyway). `--raw` works in chat mode too (prompt `> `, each line continued as plain text). Sampling moved into a `reply()` helper shared by both modes.
+- `run.sh`: `generate` subcommand removed; `./run.sh` passes `--tokens 1000` when sampling the example prompts.
+- `chatbot.sh` (new): creates `.venv` if missing, errors if there is no `model.npz`, then runs `generate.py --chat --tokens 1000`, passing any options through.
+- README usage and file table updated. No model, data or math change, so the PDF is unchanged.
+
+**Checks:** piped two messages into `./chatbot.sh --tokens 150` and one into `./chatbot.sh --raw --tokens 120`; both replied and exited on EOF. `./run.sh generate` now prints the usage line and exits 2.
+
+### 2026-12-21: context 64 → 256, 2,000-byte default (Claude)
+
+Asked: chat replies were gibberish. Raise the context so the question stays in view while the model answers, and sample up to 2,000 bytes.
+
+- `transformer.py`: `context_length` 64 → 256. Everything else is unchanged, including B=16, so a step now covers 4,096 bytes instead of 1,024 and attention scores are 256×256, not 64×64. Expect training to take several times longer than the 14 minutes at T=64. Not timed or retrained yet.
+- Parameters: `P` is now 256×128, so N = 335,872 + 192·128 = **360,448** (2.9 MB as float64).
+- `generate.py` `--tokens` default, `chatbot.sh` and `./run.sh` all use 2,000 → was 1,000.
+- `model.npz` is still the T=64 model. `generate.py` reads T from the saved `P`, so it keeps working until `./run.sh train` replaces it.
+
+**PDF** (`transformer.tex`): T=256 in §1; T+1=257 in §2; N=360,448 in §3; r = min(n, 256) in generation.
+
+### 2026-12-21: astrophysics data (Claude)
+
+**Asked:** add [Ashu9675/space-llm-training-data](https://huggingface.co/datasets/Ashu9675/space-llm-training-data) to the training data.
+
+**The dataset:** three plain-text files at pinned revision `271d61bc0cdbbe2c6fc851fdaad7282475cca66c`. Documents are separated by a line that is exactly `---`. Licence tag MIT; the card says FineWeb-Edu content is ODC-BY.
+
+| file | size | documents | contents |
+|---|---:|---:|---|
+| `arxiv_astro_full.txt` | 377 MB | 283,699 | title + abstract; astro-ph.*, gr-qc, physics.space-ph |
+| `fineweb_space_combined.txt` | 1.07 GB | 108,369 | FineWeb-Edu pages filtered by space keywords (the card says ~95K) |
+| `jsalt_astroph_full.txt` | 3.02 GB | 271,544 | astro-ph abstract, introduction and conclusions, with raw LaTeX (`$…$`, `\citep{}`) |
+
+**Changes** (`prepare_data.py`)
+- `download()` now takes the repo, revision, folder, a file filter and a local folder, so both datasets share it. The astrophysics files go to `training/space/`, verified against the Hub's LFS SHA-256 ids, as before.
+- `flatten()` writes the chat conversations first, then each astrophysics document (stripped, followed by a blank line). Each conversation or document goes to `val.txt` with probability 10%, from one generator (seed 7236). The conversations draw first, so their split is byte-for-byte the same as before: the first 374,522,194 bytes of the new `val.txt` are the old `val.txt`.
+- Result: 899,631 + 597,293 training items (7.38 GB), 100,369 + 66,319 validation items (0.81 GB). Astrophysics is 4.03 of the 7.38 GB of training bytes (55%). `get_batch` samples by byte, so that is also the share of training windows. Download plus flatten: 99 s.
+- No changes to the model, tokens or training. **PDF:** the data sentence in §3.1 now names both sources and says 10% of each is held out. Still 3 pages; no overfull boxes.
+
+**Checks:** gradient check passes (largest relative error 2.8e-8). Causality check passes. Document counts match the dataset card for both arXiv files.
+
+**Run** (`./run.sh`, 14.1 min). This run started before the context 64 → 256 change above, so it trained at **T=64**; `model.npz` is that model. Best in-training validation **1.750 at step 35,000** (the last step) on the mixed `val.txt`. Old and new T=64 weights, scored on 8,192 bytes each from each part of `val.txt`, from full context:
+
+| model | chat | astrophysics |
+|---|---:|---:|
+| before (chat only) | 1.745 | 1.916 |
+| after (chat + astro) | 1.815 | **1.610** |
+
+The model trades 0.07 nats/byte on chat for 0.31 on astrophysics. Samples in `results.txt` now answer every prompt in arXiv style: words like "spectrum", "dark", "emission" and "stars", LaTeX (`\citep{…}`, `$\sim 10^{-1}$`), and few chat-style openings. The `\nUser:` stop rarely fires, so samples run to the 2,000-byte limit. To weight chat more heavily, draw each batch from the two sources with a fixed probability instead of by byte share.
+
