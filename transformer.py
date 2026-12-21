@@ -41,14 +41,25 @@ def initialize_parameters(rng, vocab_size, T, d, h):
 
     return dict(E=rng.normal(0, 0.2, (vocab_size, d)),
                 P=rng.normal(0, 0.02, (T, d)),
-                W_q=matrix(d, d), W_k=matrix(d, d), W_v=matrix(d, d),
-                W_o=matrix(d, d), W_1=matrix(d, h), W_2=matrix(h, d),
+                W_q1=matrix(d, d), W_k1=matrix(d, d), W_v1=matrix(d, d), W_o1=matrix(d, d),
+                W_1=matrix(d, h), W_2=matrix(h, d),
                 W_out=matrix(d, vocab_size))
 
 
 def softmax(x):
     z = np.exp(x - x.max(axis=-1, keepdims=True))
     return z / z.sum(axis=-1, keepdims=True)
+
+
+def attention(x, p, layer):
+    """Causal self-attention with a residual connection, x + A V W_o."""
+    T = x.shape[1]
+    q, k, v = (x @ p[f'W_{n}{layer}'] for n in 'qkv')
+    scores = q @ k.swapaxes(1, 2) / np.sqrt(q.shape[-1])  # (B, T, T)
+    mask = np.triu(np.full((T, T), -np.inf), k=1)
+    a = softmax(scores + mask)
+    u = a @ v
+    return x + u @ p[f'W_o{layer}'], (x, q, k, v, a, u)
 
 
 def forward(tokens, p):
@@ -63,26 +74,17 @@ def forward(tokens, p):
     """
     T = tokens.shape[1]
     x = p['E'][tokens] + p['P'][:T]  # (B, T, d)
-    q = x @ p['W_q']
-    k = x @ p['W_k']
-    v = x @ p['W_v']
-
-    scores = q @ k.swapaxes(1, 2) / np.sqrt(q.shape[-1])  # (B, T, T)
-    mask = np.triu(np.full((T, T), -np.inf), k=1)
-    a = softmax(scores + mask)
-    u = a @ v
-    h = x + u @ p['W_o']
-
+    h, attention1 = attention(x, p, 1)
     z = np.tanh(h @ p['W_1'])
     f = h + z @ p['W_2']
     logits = f @ p['W_out']  # (B, T, vocabulary)
-    return logits, (tokens, x, q, k, v, a, u, h, z, f)
+    return logits, (tokens, attention1, h, z, f)
 
 
 def cross_entropy(logits, y):
     """Return mean negative log probability and its derivative w.r.t. logits."""
     s = logits.reshape(-1, logits.shape[-1])
-    s = s - s.max(axis=1, keepdims=True) 
+    s = s - s.max(axis=1, keepdims=True)
     target = np.arange(y.size), y.ravel()
     # Compute log probabilities before exponentiating to avoid log(0).
     log_probs = s - np.log(np.exp(s).sum(axis=1, keepdims=True))
@@ -92,24 +94,16 @@ def cross_entropy(logits, y):
     return loss, ds.reshape(logits.shape) / y.size
 
 
-def backward(dlogits, cache, p):
-    """Propagate the mean loss gradient back through both residual branches."""
-    tokens, x, q, k, v, a, u, h, z, f = cache
-    grads = {}
+def outer_sum(left, right):
+    """Sum outer products over all batch and time indices."""
+    return left.reshape(-1, left.shape[-1]).T @ right.reshape(-1, right.shape[-1])
 
-    def outer_sum(left, right):
-        # Sum outer products over all batch and time indices.
-        return left.reshape(-1, left.shape[-1]).T @ right.reshape(-1, right.shape[-1])
 
-    grads['W_out'] = outer_sum(f, dlogits)
-    df = dlogits @ p['W_out'].T
-    grads['W_2'] = outer_sum(z, df)
-    dz_in = (df @ p['W_2'].T) * (1 - z**2)
-    grads['W_1'] = outer_sum(h, dz_in)
-    dh = df + dz_in @ p['W_1'].T
-
-    grads['W_o'] = outer_sum(u, dh)
-    du = dh @ p['W_o'].T
+def attention_backward(dout, cache, p, layer, grads):
+    """Store the attention weight derivatives in grads and return d(loss)/d(input)."""
+    x, q, k, v, a, u = cache
+    grads[f'W_o{layer}'] = outer_sum(u, dout)
+    du = dout @ p[f'W_o{layer}'].T
     da = du @ v.swapaxes(1, 2)
     dv = a.swapaxes(1, 2) @ du
     # Each softmax row has Jacobian diag(a) - a a^T. Masked entries stay zero.
@@ -118,11 +112,27 @@ def backward(dlogits, cache, p):
     dq = ds @ k
     dk = ds.swapaxes(1, 2) @ q
 
-    dx = dh.copy()  # Identity path through the first residual connection.
-    for name, derivative in [('W_q', dq), ('W_k', dk), ('W_v', dv)]:
-        grads[name] = outer_sum(x, derivative)
-        dx += derivative @ p[name].T
+    dx = dout.copy()  # Identity path through the residual connection.
+    for n, derivative in [('q', dq), ('k', dk), ('v', dv)]:
+        grads[f'W_{n}{layer}'] = outer_sum(x, derivative)
+        dx += derivative @ p[f'W_{n}{layer}'].T
+    return dx
 
+
+def backward(dlogits, cache, p):
+    """Propagate the mean loss gradient back through both residual branches."""
+    tokens, attention1, h, z, f = cache
+    grads = {}
+
+    grads['W_out'] = outer_sum(f, dlogits)
+    df = dlogits @ p['W_out'].T
+
+    grads['W_2'] = outer_sum(z, df)
+    dz_in = (df @ p['W_2'].T) * (1 - z**2)
+    grads['W_1'] = outer_sum(h, dz_in)
+    dh = df + dz_in @ p['W_1'].T
+
+    dx = attention_backward(dh, attention1, p, 1, grads)
     grads['E'] = np.zeros_like(p['E'])
     np.add.at(grads['E'], tokens, dx)  # Repeated indices must accumulate.
     grads['P'] = np.zeros_like(p['P'])
