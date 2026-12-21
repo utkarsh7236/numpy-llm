@@ -8,16 +8,19 @@ import json
 from pathlib import Path
 import numpy as np
 
+# Tuned on 2026-12-21 (see notes.md). Training takes about 14 minutes on an M3 Pro.
 seed = 7236
-context_length = 10
-embedding_dim = 64
-hidden_dim = 128
-batch_size = 8
-learning_rate = 0.002
-n_iterations = 5_000
-eval_interval = 50
+context_length = 64
+embedding_dim = 128
+hidden_dim = 512
+batch_size = 16
+learning_rate = 0.003  # Peak rate, after the warmup. 0.004 collapsed for some seeds.
+warmup_steps = 200
+min_lr_fraction = 0.1  # The cosine decay ends at this fraction of the peak.
+n_iterations = 35_000
+eval_interval = 500
 eval_windows = 512  # Fixed windows drawn once from each split for every evaluation.
-temperature = 0.3
+temperature = 0.7  # Default for generate.py. Lower values loop on "the the the".
 vocab_size = 256  # Every UTF-8 byte is a token.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
 text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
@@ -168,15 +171,25 @@ def backward(dlogits, cache, p):
     return grads
 
 
+def learning_rate_at(step):
+    """Rise linearly for warmup_steps, then follow a half cosine down to the minimum."""
+    if step <= warmup_steps:
+        return learning_rate * step / warmup_steps
+    progress = (step - warmup_steps) / (n_iterations - warmup_steps)
+    cosine = (1 + np.cos(np.pi * progress)) / 2
+    return learning_rate * (min_lr_fraction + (1 - min_lr_fraction) * cosine)
+
+
 def adam(p, grads, m, v, step):
     """Update parameters in place. Bias correction assumes steps start at 1."""
     beta1, beta2 = 0.9, 0.999
+    lr = learning_rate_at(step)
     for name, g in grads.items():
         m[name] = beta1 * m[name] + (1 - beta1) * g
         v[name] = beta2 * v[name] + (1 - beta2) * g**2
         m_hat = m[name] / (1 - beta1**step)
         v_hat = v[name] / (1 - beta2**step)
-        p[name] -= learning_rate * m_hat / (np.sqrt(v_hat) + 1e-8)
+        p[name] -= lr * m_hat / (np.sqrt(v_hat) + 1e-8)
         if not np.isfinite(p[name]).all():
             raise FloatingPointError(f"Nonfinite values in {name}")
 
@@ -309,7 +322,8 @@ if __name__ == '__main__':
     params, history, best_step, best_loss = train(train_data, val_data)
     info = dict(context_length=context_length, embedding_dim=embedding_dim,
                 hidden_dim=hidden_dim, vocab_size=vocab_size, batch_size=batch_size,
-                learning_rate=learning_rate, n_iterations=n_iterations,
+                learning_rate=learning_rate, warmup_steps=warmup_steps,
+                min_lr_fraction=min_lr_fraction, n_iterations=n_iterations,
                 last_eval_step=int(history[-1, 0]), eval_windows=eval_windows, seed=seed,
                 best_step=int(best_step), val_loss=float(best_loss),
                 data=str(text_file) if text_file else 'training/train.txt')

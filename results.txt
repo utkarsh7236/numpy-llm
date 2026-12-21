@@ -1,14 +1,18 @@
-Temperature 0.3
+Temperature 0.7
 User: What is the capital of France?
-Assistant:  In the the in arom the the coment the for the for vore the he commonting and in and as an an an an a ses to ad the a the is as compere the pure the is in as an seress and and and and in an the the c
+Assistant: 
+         if = "syn you to cest in the maken fine own the more individual bring the count can engage and suring that constritized are designizations of the user scriptions.
 
-Temperature 0.8
+The solve the specity see
+
+Temperature 0.7
 User: Write a short poem about the ocean.
-Assistant: Surive of in mowerent as diverosing the diten to of bloow on as tibo decomellaes che eraniferm Bangen in quikedicerion sorsiging to denented is whaore, pore lobe_GAven' beal a liech ene belormin \beb
+Assistant: The weam and only is a solution, the constraints of count such is an given is and end senself.
 
-Temperature 1.2
+**Term***: The target and to of the designal of values in on on of aspecial classage in scendring Parta
+
+Temperature 0.7
 User: Explain gravity to a child.
-Assistant:
-\medingtlarivesion Dacch premputrvis
-Siogrrcus ouareselletomo4, your ansuriaiۧ.�
-на нт�,гй  пеШI;ango;, udpplifinc Sia Chluse tlo iad an pydñllexens, pat ifex:puirg ariatriv}}{m}{3\feareth
+Assistant: The into and propertiences. Themouth reservess on sits of the fosting output will used one text lears in of the study in problem and the real factory with the gament equation, and to truection.
+
+Snip

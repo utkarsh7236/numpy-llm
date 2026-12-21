@@ -21,7 +21,7 @@ c_i&\texttt{H}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}\\
 c_{i+1}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}&\texttt{e}
 \end{array}
 \end{equation}
-We read the text as UTF-8 bytes and treat each byte as a character, so there are $C=256$ possible characters. We associate a vector of length $d=64$ with each character and each position in the string. Adding the two, we have
+We read the text as UTF-8 bytes and treat each byte as a character, so there are $C=256$ possible characters. We associate a vector of length $d=128$ with each character and each of the $T=64$ positions in the string. Adding the two, we have
 \begin{equation}
  X_i=E_{c_i}+P_i.
 \end{equation}
@@ -56,7 +56,7 @@ We use two attention layers, $\attn^{(1)}$ and $\attn^{(2)}$, each with its own 
 \end{align}
 
 \section{Backpropagation}
-We draw $B=8$ strings of length $T+1=11$. Let $y_{bi}$ be the $(i+1)$th character in the $b$th string. Averaging the negative log likelihood over all $BT$ predictions gives us
+We draw $B=16$ strings of length $T+1=65$. Let $y_{bi}$ be the $(i+1)$th character in the $b$th string. Averaging the negative log likelihood over all $BT$ predictions gives us
 \begin{equation}
  \mathcal L=-\frac{1}{BT}\sum_{b=1}^B\sum_{i=1}^T
  \left[L_{bi y_{bi}}-\log\sum_c\exp L_{bic}\right].
@@ -101,10 +101,10 @@ Summing over occurrences of the same character or the same position, respectivel
 \end{equation}
 
 \section{Training}
-For $C=256$ characters and a hidden layer of size $h=128$, the total number of free parameters is
+For $C=256$ characters and a hidden layer of size $h=512$, the total number of free parameters is
 \begin{equation}
  N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1)},\attn^{(2)}}
- +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=82,560.
+ +\underbrace{2dh}_{W_1,W_2}+\underbrace{dC}_{W_{\out}}=335,872.
 \end{equation}
 For a weight matrix $W$ with $m$ rows, we initialize each element independently as
 \begin{equation}
@@ -118,23 +118,22 @@ We can check the above derivatives by varying one parameter $\theta$ at a time o
 \end{equation}
 
 \subsection{Updating the parameters}
-Our text is one million instruction-following conversations. We hold out a random $10\%$ of them for validation and train on the rest. At each step $t$, we draw a new training batch and compute $g_t=\partial\mathcal L_t/\partial\theta$ at $\theta_{t-1}$. Using Adam with $m_0=v_0=0$, we have
+Our text is one million instruction-following conversations. We hold out a random $10\%$ of them for validation and train on the rest. At each step $t$, we draw a new training batch and compute $g_t=\partial\mathcal L_t/\partial\theta$ at $\theta_{t-1}$. Using Adam with $m_0=v_0=0$, the updated parameter is
 \begin{align}
  m_t&=0.9m_{t-1}+0.1g_t,& \hat m_t&=\frac{m_t}{1-0.9^t},\\
- v_t&=0.999v_{t-1}+0.001g_t^2,& \hat v_t&=\frac{v_t}{1-0.999^t}.
+ v_t&=0.999v_{t-1}+0.001g_t^2,& \hat v_t&=\frac{v_t}{1-0.999^t},\\
+ \theta_t&=\theta_{t-1}-\eta_t\,\frac{\hat m_t}{\sqrt{\hat v_t}+10^{-8}},&
+ \eta_t&=\eta\min\!\left(\frac{t}{t_w},\,0.1+0.45\left[1+\cos\frac{\pi(t-t_w)}{t_{\max}-t_w}\right]\right),
 \end{align}
-The updated parameter is then
+so the learning rate rises linearly to $\eta=0.003$ over $t_w=200$ steps and then decays to $0.1\eta$ at $t_{\max}=35{,}000$.
+Every 500 steps we evaluate $\mathcal L$ on the same 512 strings from each set. We keep the parameters corresponding to the lowest validation loss,
 \begin{equation}
- \theta_t=\theta_{t-1}-0.002\,\frac{\hat m_t}{\sqrt{\hat v_t}+10^{-8}}.
-\end{equation}
-Every 50 steps we evaluate $\mathcal L$ on the same two batches, one from each set. We keep the parameters corresponding to the lowest validation loss,
-\begin{equation}
- t_*=\underset{t\in\{0,50,\ldots,5000\}}{\arg\min}\,\mathcal L_{\rm val}(t),
+ t_*=\underset{t\in\{0,500,\ldots,35000\}}{\arg\min}\,\mathcal L_{\rm val}(t),
  \qquad {\rm perplexity}(t)=\exp[\mathcal L_{\rm val}(t)].
 \end{equation}
 
 \section{Generating text}
-Given a prompt of length $n$, we take the last $r=\min(n,10)$ characters and compute $L$ using the parameters at $t_*$. For a temperature $\tau$, we draw the next character from
+Given a prompt of length $n$, we take the last $r=\min(n,64)$ characters and compute $L$ using the parameters at $t_*$. For a temperature $\tau$, we draw the next character from
 \begin{equation}
  p_\tau(c|c_{n-r+1},\ldots,c_n)
  =\frac{\exp(L_{rc}/\tau)}{\sum_{c'}\exp(L_{rc'}/\tau)}.
