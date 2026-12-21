@@ -1,5 +1,10 @@
-"""A byte-level decoder (attention, MLP, attention) with explicit derivatives."""
+"""A byte-level decoder (attention, MLP, attention) with explicit derivatives.
 
+Running this file trains the model and saves the best weights to model.npz.
+generate.py loads them back to sample text, so recall never needs retraining.
+"""
+
+import json
 from pathlib import Path
 import numpy as np
 
@@ -15,6 +20,7 @@ temperature = 0.3
 vocab_size = 256  # Every UTF-8 byte is a token.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
 text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
+model_file = Path(__file__).with_name('model.npz')
 
 
 def encode(text):
@@ -26,9 +32,21 @@ def decode(tokens):
     return bytes(int(t) for t in tokens).decode('utf-8', errors='replace')
 
 
-def get_batch(data, rng):
+def load_splits():
+    """Return the training and validation bytes as read-only memory maps."""
+    if text_file is not None:
+        data = np.memmap(text_file, dtype=np.uint8, mode='r')
+        split = int(0.9 * len(data))
+        return data[:split], data[split:]
+    if not (data_dir / 'train.txt').exists():
+        raise FileNotFoundError('Run prepare_data.py to fill the training folder.')
+    return [np.memmap(data_dir / f'{name}.txt', dtype=np.uint8, mode='r')
+            for name in ('train', 'val')]
+
+
+def get_batch(data, rng, size=None):
     """Draw windows of T + 1 bytes from one split only."""
-    starts = rng.integers(len(data) - context_length, size=batch_size)
+    starts = rng.integers(len(data) - context_length, size=size or batch_size)
     windows = data[starts[:, None] + np.arange(context_length + 1)].astype(int)
     return windows[:, :-1], windows[:, 1:]
 
@@ -188,6 +206,10 @@ def gradient_check():
 
 
 def train(train_data, val_data):
+    """Return the parameters with the lowest validation loss and the loss history.
+
+    Ctrl-C stops training early and keeps the best parameters seen so far.
+    """
     if min(len(train_data), len(val_data)) <= context_length:
         raise ValueError("Each split needs at least context_length + 1 bytes.")
 
@@ -200,65 +222,91 @@ def train(train_data, val_data):
     best_loss = np.inf
     history = []
     print(' step    train    valid   valid perplexity')
-    for step in range(n_iterations + 1):
-        if step % eval_interval == 0 or step == n_iterations:
-            tr, val = [cross_entropy(forward(x, p)[0], y)[0] for x, y in fixed]
-            if val < best_loss:
-                best_loss, best_step = val, step
-                best = {name: w.copy() for name, w in p.items()}
-            history.append((step, tr, val))
-            print(f'{step:5}  {tr:7.4f}  {val:7.4f}  {np.exp(val):8.2f}')
-        if step == n_iterations:
-            break
-        x, y = get_batch(train_data, rng)
-        logits, cache = forward(x, p)
-        loss, dlogits = cross_entropy(logits, y)
-        grads = backward(dlogits, cache, p)
-        if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
-            raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
-        adam(p, grads, m, v, step + 1)
+    try:
+        for step in range(n_iterations + 1):
+            if step % eval_interval == 0 or step == n_iterations:
+                tr, val = [cross_entropy(forward(x, p)[0], y)[0] for x, y in fixed]
+                if val < best_loss:
+                    best_loss, best_step = val, step
+                    best = {name: w.copy() for name, w in p.items()}
+                history.append((step, tr, val))
+                print(f'{step:5}  {tr:7.4f}  {val:7.4f}  {np.exp(val):8.2f}', flush=True)
+            if step == n_iterations:
+                break
+            x, y = get_batch(train_data, rng)
+            logits, cache = forward(x, p)
+            loss, dlogits = cross_entropy(logits, y)
+            grads = backward(dlogits, cache, p)
+            if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
+                raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
+            adam(p, grads, m, v, step + 1)
+    except KeyboardInterrupt:
+        print('Stopped early; keeping the best parameters so far.')
     print(f'Lowest validation loss at step {best_step}: {best_loss:.4f}')
-    return best, np.array(history)
+    return best, np.array(history), best_step, best_loss
 
 
-def generate(prompt, n_tokens=200, temperature=temperature):
-    """Sample bytes from the trained model using only the most recent context."""
+def save_model(path, p, info):
+    """Write every weight array plus a JSON record of how they were trained."""
+    np.savez(path, config=json.dumps(info), **p)
+
+
+def load_model(path=model_file):
+    """Return the saved weights and their training record.
+
+    The shapes of the weights fix T, d, h and C, so editing the hyperparameters
+    above does not change a model that was already trained.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f'No trained model at {path}. Train one with ./run.sh train')
+    with np.load(path) as f:
+        info = json.loads(str(f['config']))
+        p = {name: f[name] for name in f.files if name != 'config'}
+    names = initialize_parameters(np.random.default_rng(0), 1, 1, 1, 1).keys()
+    if missing := [name for name in names if name not in p]:
+        raise KeyError(f'{path} is missing {", ".join(missing)}')
+    return p, info
+
+
+def generate(p, prompt, rng, n_tokens=200, temperature=temperature, stop=None):
+    """Sample bytes from the model, feeding back only the most recent context.
+
+    Returns the prompt plus the new text. Sampling ends early once the new text
+    ends with stop, which is then removed.
+    """
     if not prompt or temperature <= 0:
         raise ValueError('Provide a nonempty prompt and positive temperature.')
+    T = p['P'].shape[0]
     tokens = encode(prompt).tolist()
+    start = len(tokens)
+    stop_tokens = encode(stop).tolist() if stop else None
     for _ in range(n_tokens):
-        x = np.array([tokens[-context_length:]])
-        logits, _ = forward(x, params)
+        logits, _ = forward(np.array([tokens[-T:]]), p)
         probs = softmax(logits[0, -1] / temperature)
-        tokens.append(sample_rng.choice(vocab_size, p=probs))
+        tokens.append(int(rng.choice(len(probs), p=probs)))
+        if stop_tokens and tokens[start:][-len(stop_tokens):] == stop_tokens:
+            del tokens[-len(stop_tokens):]
+            break
     return decode(tokens)
 
 
 if __name__ == '__main__':
+    import matplotlib
+    matplotlib.use('Agg')  # Save the figure without opening a window.
     import matplotlib.pyplot as plt
 
     gradient_check()
-    if text_file is None:
-        if not (data_dir / 'train.txt').exists():
-            raise FileNotFoundError('Run prepare_data.py to fill the training folder.')
-        train_data, val_data = [np.memmap(data_dir / f'{name}.txt', dtype=np.uint8, mode='r')
-                                for name in ('train', 'val')]
-        prompts = ['User: What is the capital of France?\nAssistant:',
-                   'User: Write a short poem about the ocean.\nAssistant:',
-                   'User: Explain gravity to a child.\nAssistant:']
-    else:
-        data = np.memmap(text_file, dtype=np.uint8, mode='r')
-        split = int(0.9 * len(data))
-        train_data, val_data = data[:split], data[split:]
-        prompts = [decode(data[i:i+12]) for i in (0, len(data)//3, 2*len(data)//3)]
-    params, history = train(train_data, val_data)
-    sample_rng = np.random.default_rng(seed + 1)
-    samples = []
-    for prompt, temp in zip(prompts, [temperature, 0.8, 1.2]):
-        samples.append(f'Temperature {temp}\n{generate(prompt, temperature=temp)}')
-    results = '\n\n'.join(samples)
-    print(results)
-    Path('results.txt').write_text(results + '\n', encoding='utf-8')
+    train_data, val_data = load_splits()
+    params, history, best_step, best_loss = train(train_data, val_data)
+    info = dict(context_length=context_length, embedding_dim=embedding_dim,
+                hidden_dim=hidden_dim, vocab_size=vocab_size, batch_size=batch_size,
+                learning_rate=learning_rate, n_iterations=n_iterations,
+                last_eval_step=int(history[-1, 0]), seed=seed,
+                best_step=int(best_step), val_loss=float(best_loss),
+                data=str(text_file) if text_file else 'training/train.txt')
+    save_model(model_file, params, info)
+    print(f'Saved the step {best_step} weights to {model_file.name}')
 
     plt.plot(history[:, 0], history[:, 1], label='Training')
     plt.plot(history[:, 0], history[:, 2], label='Validation')
@@ -267,5 +315,3 @@ if __name__ == '__main__':
     plt.legend()
     plt.tight_layout()
     plt.savefig('loss.png')
-    if plt.get_backend().lower() != "agg":
-        plt.show()
