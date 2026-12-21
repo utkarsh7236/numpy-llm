@@ -4,7 +4,7 @@ Usage: .venv/bin/python -I prepare_data.py [split]    split is 50k, 100k, 250k, 
 
 Writes training/data/*.parquet (every split, as published), training/train.txt and
 training/val.txt. Each conversation becomes "User: ...\nAssistant: ...\n\n" and a
-random 10% of conversations go to val.txt.
+random 10% of conversations go to val.txt. Empty turns are dropped.
 """
 
 import hashlib
@@ -65,7 +65,7 @@ def flatten(split):
                                                             batch_size=10_000):
                 for messages in batch.column('messages').to_pylist():
                     text = '\n'.join(f"{m['role'].capitalize()}: {m['content']}"
-                                     for m in messages)
+                                     for m in messages if m['content'].strip())
                     name = 'val' if rng.random() < val_fraction else 'train'
                     out[name].write(text + '\n\n')
                     counts[name] += 1
