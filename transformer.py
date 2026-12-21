@@ -5,6 +5,9 @@ generate.py loads them back to sample text, so recall never needs retraining.
 """
 
 import json
+import os
+import signal
+import time
 from pathlib import Path
 import numpy as np
 
@@ -25,6 +28,9 @@ vocab_size = 256  # Every UTF-8 byte is a token.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
 text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
 model_file = Path(__file__).with_name('model.npz')
+# Seconds between progress lines while training (0: none). train.sh and train.pbs set
+# TRAIN_PROGRESS so that train_display.py can draw a progress bar between evaluations.
+progress_seconds = float(os.environ.get('TRAIN_PROGRESS', 0))
 
 
 def encode(text):
@@ -229,7 +235,8 @@ def gradient_check():
 def train(train_data, val_data):
     """Return the parameters with the lowest validation loss and the loss history.
 
-    Ctrl-C stops training early and keeps the best parameters seen so far.
+    Ctrl-C, or SIGTERM from a PBS qdel or walltime limit, stops training early
+    and keeps the best parameters seen so far.
     """
     if min(len(train_data), len(val_data)) <= context_length:
         raise ValueError("Each split needs at least context_length + 1 bytes.")
@@ -242,6 +249,8 @@ def train(train_data, val_data):
     v = {name: np.zeros_like(w) for name, w in p.items()}
     best_loss = np.inf
     history = []
+    start = last_report = time.monotonic()
+    recent = []
     print(' step    train    valid   valid perplexity')
     try:
         for step in range(n_iterations + 1):
@@ -261,6 +270,13 @@ def train(train_data, val_data):
             if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
                 raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
             adam(p, grads, m, v, step + 1)
+            recent.append(loss)
+            if progress_seconds and time.monotonic() - last_report >= progress_seconds:
+                last_report = time.monotonic()
+                print(f'progress step {step + 1}/{n_iterations}  loss {np.mean(recent):.4f}  '
+                      f'lr {learning_rate_at(step + 1):.2e}  time {last_report - start:.1f}',
+                      flush=True)
+                recent = []
     except KeyboardInterrupt:
         print('Stopped early; keeping the best parameters so far.')
     print(f'Lowest validation loss at step {best_step}: {best_loss:.4f}')
@@ -280,7 +296,7 @@ def load_model(path=model_file):
     """
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f'No trained model at {path}. Train one with ./run.sh train')
+        raise FileNotFoundError(f'No trained model at {path}. Train one with ./train.sh train')
     with np.load(path) as f:
         info = json.loads(str(f['config']))
         p = {name: f[name] for name in f.files if name != 'config'}
@@ -317,6 +333,7 @@ if __name__ == '__main__':
     matplotlib.use('Agg')  # Save the figure without opening a window.
     import matplotlib.pyplot as plt
 
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # Treat like Ctrl-C.
     gradient_check()
     train_data, val_data = load_splits()
     params, history, best_step, best_loss = train(train_data, val_data)

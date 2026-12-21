@@ -17,7 +17,7 @@ Whenever the architecture, data, tokenization or training math changes:
 - Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics.
 - Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.003 over 200 steps, then follows a cosine down to 0.0003. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 14 min on an M3 Pro at T=64; slower at T=256.
 - Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `generate.py` loads it to sample, with no retraining.
-- Run: `./run.sh` (train, then sample), `./run.sh train`, `./chatbot.sh` (chat with `model.npz`). Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
+- Run: `./train.sh` (train, then sample), `./train.sh train`, `./train.sh submit` (PBS on ricky2, then watch it), `./train.sh watch [job]`, `./run.sh` (chat with `model.npz`). Training is drawn live by `train_display.py`. Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
 - Latest result (`model.npz`: T=64, trained on chat + astrophysics; T=256 not yet trained): **1.815 nats/byte on chat** and **1.610 on astrophysics** validation text (8,192 bytes each, full context); 1.750 on the in-training 512 windows of the mixed `val.txt`.
 
 ## Log
@@ -208,3 +208,53 @@ Asked: chat replies were gibberish. Raise the context so the question stays in v
 
 The model trades 0.07 nats/byte on chat for 0.31 on astrophysics. Samples in `results.txt` now answer every prompt in arXiv style: words like "spectrum", "dark", "emission" and "stars", LaTeX (`\citep{…}`, `$\sim 10^{-1}$`), and few chat-style openings. The `\nUser:` stop rarely fires, so samples run to the 2,000-byte limit. To weight chat more heavily, draw each batch from the two sources with a fixed probability instead of by byte share.
 
+### 2026-12-21: PBS training on ricky2 (Claude)
+
+**Asked:** an option to submit training to ricky2 through a PBS job script. Training is numpy only, with no GPU code, so the job asks for CPUs.
+
+**Changes**
+- `train.pbs` (new): `jupiterq`, `select=1:ncpus=8:mem=16gb`, `walltime=06:00:00`. It runs in `$PBS_O_WORKDIR`, sets `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS` to `$NCPUS` (otherwise OpenBLAS would start 80 threads, one per core on the node) and `MPLBACKEND=Agg`. Output streams to `train.<job number>.log`. It stops if `.venv` or `training/train.txt` is missing, because compute nodes should not download the data. Python is started with `exec`, so PBS's SIGTERM reaches it directly.
+- `run.sh submit [qsub options]`: creates `.venv` and `training/` on the login node if missing, then runs `qsub [options] train.pbs`. For example, `./run.sh submit -l walltime=12:00:00`.
+- `transformer.py`: SIGTERM is now handled like Ctrl-C, so `qdel` or the walltime limit stops training and still saves the best weights and `loss.png` (PBS waits about 10 s before SIGKILL; saving takes under a second).
+- `.gitignore`: `/train.*.log`.
+
+**Sizing:** ricky2 numpy uses scipy-openblas 0.3.31. Step time at T=256, B=16 on the ricky2 login node: 0.44 s with 1 thread, 0.26 s with 4, 0.22 s with 8 and 0.21 s with 16. 35,000 steps × 0.22 s ≈ 2.1 h, plus evaluations, so 6 h leaves margin. Measured on a shared login node, so compute-node times may differ.
+
+**Checks:** ran `train.pbs` with `bash` on the login node, in a scratch copy with fake `PBS_O_WORKDIR`/`PBS_JOBID`/`NCPUS`, then sent SIGTERM after the step-0 evaluation. Gradient and causality checks passed. It printed "Stopped early", saved `model.npz` (2.9 MB, step 0) and `loss.png`, and exited 0. **Not yet submitted to the queue.** The compute-node run, real step times and the T=256 retrain are still to do.
+
+### 2026-12-21: rename `run.sh` → `train.sh`, `chatbot.sh` → `run.sh`; data on ricky2 (Claude)
+
+**Asked:** download the training data on ricky2; then rename the scripts so training is `./train.sh` and chatting with the model is `./run.sh`.
+
+**Data on ricky2** (`/fs/lustre/scratch2/mali/numpy-llm`): created `.venv` from `/usr/bin/python3.11` (3.11.13; the default `python3` is 3.9) with numpy 2.4.6, pyarrow 27.0.0 and matplotlib, then ran `.venv/bin/python -I prepare_data.py`. All 19 files passed their SHA-256 checks. The item counts and sizes match the astrophysics entry above exactly: 899,631 + 597,293 train and 100,369 + 66,319 val; `train.txt` 7.38 GB, `val.txt` 0.81 GB.
+
+**Rename** (done with `git mv`; supersedes the script names in earlier entries, including `./run.sh submit` in the PBS entry above)
+- `run.sh` → `train.sh`, otherwise unchanged: `./train.sh` trains then samples, `./train.sh train` only trains, and `./train.sh submit [qsub options]` submits `train.pbs`. The usage line now points to `./run.sh` for chat.
+- `chatbot.sh` → `run.sh`, otherwise unchanged. The "no `model.npz`" message now says to train with `./train.sh train`.
+- References updated in `train.pbs` (comment and both error messages), `transformer.py` (the "no trained model" error) and `README.md` (usage, recall paragraph, sample caption, file table). Older log entries keep the names in use when they were written.
+- The PBS session had uncommitted edits to `run.sh`; they were carried into `train.sh` unchanged, apart from the names in it.
+
+**Checks:** `sh -n` passes on both scripts and `bash -n` on `train.pbs`; `./train.sh bogus` prints the new usage line and exits 2; piping a message into `./run.sh --tokens 40` loaded `model.npz` and replied; no `chatbot` reference remains outside the log.
+
+### 2026-12-21: live training display (Claude)
+
+**Asked:** make `./train.sh` display training nicely, both when it trains here and when it goes through PBS.
+
+**Changes**
+- `train_display.py` (new; standard library only, run with `.venv/bin/python -I`):
+  - `run` starts `transformer.py` and draws its output.
+  - `watch [job]` follows a PBS job. While the job is queued it polls `qstat -x -f` every 5 s and shows the state, queue, time waiting and PBS's comment. Once `train.<number>.log` appears it draws the log, and it stops when the job is finished (`F`) or PBS no longer knows it. With no job it takes the newest of your `numpy-llm` jobs from `qselect`, or else the newest `train.*.log`.
+  - On a terminal, the derivative check becomes one ✓ line (largest relative error). Each evaluation is a table row with the change in validation loss and a ★ on a new best. A live footer shows the progress bar, mean training loss since the last update, learning rate, seconds per step, elapsed time, time left (from the average time per step so far, evaluations included) and a sparkline of the validation loss with the best value. `NO_COLOR` turns off colour.
+  - When the output is not a terminal, the training output passes through unchanged, without progress lines.
+  - Ctrl-C under `run` reaches `transformer.py` too, which stops early and saves as before; the display keeps drawing until it exits and returns its exit status. Under `watch`, Ctrl-C only stops watching and prints how to reattach (`./train.sh watch <number>`) or cancel (`qdel <number>`).
+- `transformer.py`: if `TRAIN_PROGRESS` is set to a number of seconds, `train()` prints `progress step S/N  loss L  lr R  time T` at most that often, where L is the mean loss since the previous line and T is seconds since training started. It is unset by default, so a direct `python transformer.py` prints exactly what it did before. The line uses no random numbers, so training is unchanged. No math change, so the PDF is unchanged.
+- `train.sh`: `train` and the default run go through `train_display.py run`. `submit` prints the job id, then watches the job when the output is a terminal. New `watch [job]`. The usage line and header comments are updated. It no longer `exec`s Python for training, so `set -e` still sees its exit status.
+- `train.pbs`: `export TRAIN_PROGRESS=5`, about 1,500 extra lines in a 2 h log.
+- `README.md`: usage lines, a paragraph on the display, and a file-table row.
+
+**Checks** (in a scratch copy with `n_iterations = 60`, `eval_interval = 20`, `eval_windows = 16`, run under `script` as a pseudo-terminal and replayed through a small terminal emulator):
+- `./train.sh train` drew the table, footer and final summary, and exited 0.
+- Sending SIGINT to both Python processes mid-run, as a terminal's Ctrl-C does, gave "stopped early", saved the step 20 weights, said "training stopped early", and exited 0.
+- `./train.sh watch 777.bob2` against a stub `qstat` (Q, then R, then F) showed "queued in jupiterq for 1:35 · Not Running: …", then the job's log live, then "job 777.bob2 finished", and exited 0.
+- Piped output is the old plain format; `watch | head` exits quietly; `./train.sh nope` prints the usage line and exits 2.
+- **Not yet tested against a real PBS job.**

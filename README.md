@@ -64,12 +64,16 @@ Saved as float64, the weights take 2.9 MB.
 ## Usage
 
 ```sh
-./run.sh                     # train, save model.npz, then sample the example prompts
-./run.sh train               # train and save model.npz only
-./chatbot.sh                 # load model.npz and chat: type a message, get a reply, repeat
-./chatbot.sh --raw           # continue each line you type as plain text instead
-./chatbot.sh --temperature 0.5 --tokens 400
+./train.sh                   # train, save model.npz, then sample the example prompts
+./train.sh train             # train and save model.npz only
+./train.sh submit            # train on a ricky2 compute node through PBS (train.pbs), then watch it
+./train.sh watch [job]       # watch a submitted job again (default: your newest one)
+./run.sh                     # load model.npz and chat: type a message, get a reply, repeat
+./run.sh --raw               # continue each line you type as plain text instead
+./run.sh --temperature 0.5 --tokens 400
 ```
+
+While training runs here, or while you watch a PBS job, `train_display.py` draws an evaluation table under a live footer: a progress bar, recent training loss, learning rate, time per step, time left, and a sparkline of the validation loss with the best value so far. While the job is queued it shows the queue and PBS's comment. Ctrl-C while training here stops early and keeps the best weights; while watching, it only stops watching, and the job keeps running. When the output is not a terminal, the plain training output passes through.
 
 Replies are sampled up to 2,000 bytes by default (`--tokens`). In chat mode a reply stops early when the model starts the next `User:` turn; with `--raw` there is no stop, so it runs the full length. Each message is answered on its own: earlier turns are not fed back in, and a 256-byte context would hold little of them anyway.
 
@@ -78,7 +82,7 @@ The first run creates `.venv` and downloads two datasets into `training/`: one m
 Training and recall are separate steps:
 
 - **Train** (`transformer.py`): checks every derivative against finite differences, trains, and saves the weights with the lowest validation loss to `model.npz` with a JSON record of the hyperparameters and loss. It also writes `loss.png`. Ctrl-C stops training early and still saves the best weights so far.
-- **Recall** (`generate.py`): loads `model.npz` and samples text, with no training. Each message is wrapped as `User: …\nAssistant:`, the format the model was trained on, and sampling stops when the model starts the next `User:` turn. `--raw` continues text as given. `--chat` (what `chatbot.sh` runs) replies to one typed message at a time. With no message, it samples three example prompts and writes `results.txt`.
+- **Recall** (`generate.py`): loads `model.npz` and samples text, with no training. Each message is wrapped as `User: …\nAssistant:`, the format the model was trained on, and sampling stops when the model starts the next `User:` turn. `--raw` continues text as given. `--chat` (what `run.sh` runs) replies to one typed message at a time. With no message, it samples three example prompts and writes `results.txt`.
 
 The model's sizes are read from the saved weights, so changing the hyperparameters in `transformer.py` does not affect a `model.npz` that was already trained.
 
@@ -90,7 +94,7 @@ The model's sizes are read from the saved weights, so changing the hyperparamete
 | Steps | 35,000 (36M bytes, about 0.5% of `train.txt`) |
 | Optimizer | Adam; learning rate warms up to 0.003 over 200 steps, then decays along a cosine to 0.0003 |
 | Evaluation | every 500 steps, on the same 512 windows from each split |
-| Time | about 14 minutes on an M3 Pro |
+| Time | about 14 minutes on an M3 Pro at T=64; at T=256 about 0.22 s/step on ricky2 with 8 threads, so roughly 2–2.5 hours |
 
 ## Results
 
@@ -107,7 +111,7 @@ The original settings level off near 2.2 within a couple of minutes, and with a 
 
 ![Training and validation loss](loss.png)
 
-The text is still not coherent. Since adding the astrophysics data, the model answers every prompt in the style of an arXiv paper. The opening of a sample at temperature 0.7 (`./run.sh`):
+The text is still not coherent. Since adding the astrophysics data, the model answers every prompt in the style of an arXiv paper. The opening of a sample at temperature 0.7 (`./train.sh`):
 
 ```
 User: Write a short poem about the ocean.
@@ -121,8 +125,10 @@ Assistant: The function of the SFF a read in communis constection in to applicat
 | `transformer.py` | Model, backpropagation and training. Saves `model.npz` and `loss.png`. |
 | `generate.py` | Loads `model.npz` and samples text. |
 | `prepare_data.py` | Downloads both datasets and writes `training/train.txt` and `training/val.txt`. |
-| `run.sh` | Creates the venv and data, then trains and samples the example prompts. |
-| `chatbot.sh` | Loads `model.npz` and replies to typed messages, one at a time. |
+| `train.sh` | Creates the venv and data, then trains and samples the example prompts. `./train.sh submit` trains through PBS instead. |
+| `train_display.py` | Draws training live, for `train.sh` and for a PBS job's log. |
+| `train.pbs` | PBS job for ricky2: 8 cores, 6 h on `jupiterq`; streams output to `train.<job>.log`. |
+| `run.sh` | Loads `model.npz` and replies to typed messages, one at a time. |
 | `transformer.tex`, `transformer.pdf` | The math, matching `transformer.py`. |
 | `notes.md` | Full change log. |
 | `model.npz`, `loss.png`, `results.txt` | Weights, loss curve and samples from the last training run. |

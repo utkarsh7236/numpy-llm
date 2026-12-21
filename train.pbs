@@ -1,0 +1,31 @@
+#!/bin/bash
+# Train on a ricky2 compute node. Submit with ./train.sh submit, which first
+# creates .venv and training/ on the login node (compute nodes do not download).
+# Output streams to train.<job number>.log in this folder. If the job is
+# stopped (qdel or walltime), the best weights so far are still saved.
+#PBS -N numpy-llm
+#PBS -q jupiterq
+#PBS -l select=1:ncpus=8:mem=16gb
+#PBS -l walltime=06:00:00
+#PBS -j oe
+
+set -eu
+cd "${PBS_O_WORKDIR:?Submit with ./train.sh submit from the numpy-llm folder}"
+exec > "train.${PBS_JOBID%%.*}.log" 2>&1
+
+if [ ! -x .venv/bin/python ] || [ ! -f training/train.txt ]; then
+    echo "Missing .venv or training/train.txt: submit with ./train.sh submit" >&2
+    exit 1
+fi
+
+# numpy's OpenBLAS starts one thread per core on the node (80) unless told
+# otherwise. Match the cores PBS gave the job; past 8, a step gets no faster.
+threads="${NCPUS:-8}"
+export OPENBLAS_NUM_THREADS="$threads" OMP_NUM_THREADS="$threads"
+export MPLBACKEND=Agg
+# A progress line every 5 s, which ./train.sh watch draws as a progress bar.
+export TRAIN_PROGRESS=5
+
+echo "job ${PBS_JOBID} on $(hostname), ${threads} threads, start $(date -Is)"
+# exec, so PBS's SIGTERM reaches python, which then saves the best weights.
+exec .venv/bin/python -u transformer.py
