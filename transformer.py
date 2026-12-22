@@ -346,14 +346,14 @@ def load_model(path=model_file):
     """
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f'No trained model at {path}. Train one with ./train.sh train')
+        raise FileNotFoundError(f'No trained model at {path}. Train one with ./train.sh (PBS) or ./train.sh train (here)')
     with np.load(path) as f:
         info = json.loads(str(f['config']))
         p = {name: f[name] for name in f.files if name != 'config'}
     names = initialize_parameters(np.random.default_rng(0), 1, 1, 1, 1).keys()
     if missing := [name for name in names if name not in p]:
         raise KeyError(f'{path} is missing {", ".join(missing)}: it was trained with an '
-                       'older architecture. Retrain with ./train.sh train or ./train.sh submit')
+                       'older architecture. Retrain with ./train.sh (PBS) or ./train.sh train (here)')
     return p, info
 
 

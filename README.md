@@ -90,9 +90,10 @@ Saved as float64, the weights take 5.0 MB.
 ## Usage
 
 ```sh
-./train.sh                   # train, save model.npz, then sample the example prompts
-./train.sh train             # train and save model.npz only
-./train.sh submit            # train on a ricky2 compute node through PBS (train.pbs), then watch it
+./train.sh                   # train on a ricky2 compute node through PBS (train.pbs), then watch it
+./train.sh -l walltime=12:00:00   # the same, with extra qsub options (`./train.sh submit` also works)
+./train.sh local             # train on this machine, save model.npz, then sample the example prompts
+./train.sh train             # train on this machine and save model.npz only
 ./train.sh watch [job]       # watch a submitted job again (default: your newest one)
 ./run.sh                     # load model.npz and chat: type a message, get a reply, repeat
 ./run.sh --raw               # continue each line you type as plain text instead
@@ -133,13 +134,13 @@ Validation loss on 8,192 held-out bytes, each predicted from the 64 bytes before
 | Tuned settings with T=64, chat data only | 335,872 | 35,000 steps, about 14 min | **1.74** |
 | Same, chat + astrophysics data | 335,872 | 35,000 steps, about 14 min | 1.82 chat / **1.61** astro |
 
-The attention–MLP–attention model was then trained at T=256 (360,448 parameters, PBS job 46491, 2.2 hours): its lowest loss on the 512 mixed validation windows used during training was 1.612 at the last step. That is the `model.npz` in the repo. **The current code (three MLPs and LayerNorm) has not been fully trained yet**, and it cannot load that `model.npz`: retrain with `./train.sh submit`.
+The attention–MLP–attention model was then trained at T=256 (360,448 parameters, PBS job 46491, 2.2 hours): its lowest loss on the 512 mixed validation windows used during training was 1.612 at the last step. That is the `model.npz` in the repo. **The current code (three MLPs and LayerNorm) has not been fully trained yet**, and it cannot load that `model.npz`: retrain with `./train.sh`.
 
 The original settings level off near 2.2 within a couple of minutes, and with a constant learning rate they get worse if trained longer: by 450,000 steps the loss has risen by about 0.6. The rest of the improvement comes from the new settings: a 64-byte context, a wider model, and a learning rate that warms up and then decays. The tuning runs are in [notes.md](notes.md).
 
 ![Training and validation loss](loss.png)
 
-The text is still not coherent. Since adding the astrophysics data, the model answers every prompt in the style of an arXiv paper. The opening of a sample at temperature 0.7 (`./train.sh`):
+The text is still not coherent. Since adding the astrophysics data, the model answers every prompt in the style of an arXiv paper. The opening of a sample at temperature 0.7 (`./train.sh local`):
 
 ```
 User: Write a short poem about the ocean.
@@ -153,7 +154,7 @@ Assistant: The function of the SFF a read in communis constection in to applicat
 | `transformer.py` | Model, backpropagation and training. Saves `model.npz` and `loss.png`. |
 | `generate.py` | Loads `model.npz` and samples text. |
 | `prepare_data.py` | Downloads both datasets and writes `training/train.txt` and `training/val.txt`. |
-| `train.sh` | Creates the venv and data, then trains and samples the example prompts. `./train.sh submit` trains through PBS instead. |
+| `train.sh` | Creates the venv and data, then submits `train.pbs` to PBS and watches it. `./train.sh local` trains on this machine and samples the example prompts instead. |
 | `train_display.py` | Draws training live, for `train.sh` and for a PBS job's log. |
 | `train.pbs` | PBS job for ricky2: 8 cores, 6 h on `jupiterq`; streams output to `train.<job>.log`. |
 | `run.sh` | Loads `model.npz` and replies to typed messages, one at a time. |

@@ -10,7 +10,7 @@ if [ ! -x .venv/bin/python ]; then
     .venv/bin/pip install numpy matplotlib pyarrow
 fi
 if [ ! -f model.npz ]; then
-    echo "No model.npz: train one first with ./train.sh train" >&2
+    echo "No model.npz: train one first with ./train.sh (PBS) or ./train.sh train (here)" >&2
     exit 1
 fi
 exec .venv/bin/python generate.py --chat --tokens 2000 "$@"

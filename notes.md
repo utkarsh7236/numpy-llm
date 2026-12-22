@@ -274,3 +274,16 @@ The model trades 0.07 nats/byte on chat for 0.31 on astrophysics. Samples in `re
 **Checks:** gradient check passes for all 29 arrays (largest relative error 1.9e-7, on `E`), causality check passes. Step time at B=16, T=256, 8 threads on the ricky2 login node: 0.35 s (old model: 0.22 s on a compute node), so 35,000 steps ≈ 3.5–4 h; the 6 h PBS walltime still fits.
 
 Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so the cosine decay is compressed into 1,500 steps): validation 2.659 / 2.379 / **2.152** at steps 500 / 1,000 / 1,500, with no instability at lr 0.003. Job 46491 (old model, full 35,000-step schedule) had 2.702 / 2.547 / 2.435 at the same steps. The new model is ahead, but part of that gap is the faster decay, so this is a stability check, not a fair comparison. **Next:** `./train.sh submit` for the full run.
+
+### 2026-12-21: `./train.sh` submits to PBS by default (Claude)
+
+**Asked:** `./train.sh submit` was refused; make `./train.sh` launch a PBS job by default.
+
+**Cause of the refusal (observed 2026-12-21 evening EST, ricky2):** not the script. `qsub` and `qstat -B` fail with `cannot connect to server bob2 (errno=15010)`, and TCP port 15001 on bob2 (172.28.127.21) refuses connections from ricky2. Job 46491 had been submitted the same afternoon (started 14:14 on tpb230), so the PBS server went down or became unreachable after that. Whether it is back is unknown; check `qstat -B`.
+
+**Changes**
+- `train.sh`: the default (no arguments) is now `submit`. Arguments starting with `-` are passed to `qsub` (`./train.sh -l walltime=12:00:00`); `./train.sh submit [opts]` still works. The old default (train here, then sample) is now `./train.sh local`; `train` and `watch` are unchanged. If `qsub` fails, its error is shown, followed by a note pointing to `qstat -B` and `./train.sh local`, and the script exits 1. Usage line and header comments updated.
+- `README.md` (usage, sample caption, file table), `run.sh` and `transformer.py` (missing/old model messages) updated to the new modes. `train.pbs` messages still say `./train.sh submit`, which remains valid.
+
+**Checks:** `sh -n` passes. In a scratch copy with a stub `qsub`: no arguments, `submit`, `-l walltime=12:00:00` and `submit -q jupiterq` all call `qsub [opts] train.pbs` and print the job id; a stub that fails like bob2 prints the error and hint and exits 1; `./train.sh nope` prints the usage line and exits 2. A real submission was not possible while bob2 is down.
+

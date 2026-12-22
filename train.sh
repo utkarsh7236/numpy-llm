@@ -1,8 +1,9 @@
 #!/bin/sh
-# ./train.sh          train, save model.npz, then sample the example prompts (up to 2000 bytes each)
-# ./train.sh train    train and save model.npz only
-# ./train.sh submit   train on a ricky2 compute node through PBS (train.pbs), then watch it;
-#                     extra arguments go to qsub, e.g. -l walltime=12:00:00
+# ./train.sh          train on a ricky2 compute node through PBS (train.pbs), then watch it;
+#                     qsub options can follow, e.g. ./train.sh -l walltime=12:00:00
+# ./train.sh submit   the same (kept for old habits)
+# ./train.sh local    train on this machine, save model.npz, then sample the example prompts
+# ./train.sh train    train on this machine and save model.npz only
 # ./train.sh watch    watch a submitted job again (your newest one, or give its number)
 # Training is drawn live by train_display.py: an evaluation table, progress bar and time left.
 # Ctrl-C while training here stops early and keeps the best weights; while watching a job,
@@ -22,13 +23,23 @@ prepare() {
 }
 display() { .venv/bin/python -I train_display.py "$@"; }
 
-case "${1:-all}" in
+submit() {
+    prepare
+    if ! job=$(qsub "$@" train.pbs); then
+        echo "qsub could not submit train.pbs. If it says it cannot connect to the server, the PBS" >&2
+        echo "server is down or unreachable: check with qstat -B and try again later, or train on" >&2
+        echo "this machine instead with ./train.sh local" >&2
+        exit 1
+    fi
+    echo "Submitted PBS job $job"
+    if [ -t 1 ]; then display watch "$job"; fi
+}
+
+case "${1:-submit}" in
+    submit) [ $# -gt 0 ] && shift; submit "$@" ;;
+    -*) submit "$@" ;;
+    local) prepare; display run; exec .venv/bin/python generate.py --tokens 2000 ;;
     train) prepare; display run ;;
-    submit) prepare; shift
-        job=$(qsub "$@" train.pbs)
-        echo "Submitted PBS job $job"
-        if [ -t 1 ]; then display watch "$job"; fi ;;
     watch) shift; display watch "$@" ;;
-    all) prepare; display run; exec .venv/bin/python generate.py --tokens 2000 ;;
-    *) echo "Usage: ./train.sh [train | submit [qsub options] | watch [job]]    (to chat with a trained model: ./run.sh)" >&2; exit 2 ;;
+    *) echo "Usage: ./train.sh [submit] [qsub options] | local | train | watch [job]    (to chat with a trained model: ./run.sh)" >&2; exit 2 ;;
 esac
