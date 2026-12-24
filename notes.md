@@ -287,3 +287,13 @@ Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so th
 
 **Checks:** `sh -n` passes. In a scratch copy with a stub `qsub`: no arguments, `submit`, `-l walltime=12:00:00` and `submit -q jupiterq` all call `qsub [opts] train.pbs` and print the job id; a stub that fails like bob2 prints the error and hint and exits 1; `./train.sh nope` prints the usage line and exits 2. A real submission was not possible while bob2 is down.
 
+
+### 2026-12-23: full LayerNorm run submitted (Claude)
+
+**Asked:** PBS is back up, resubmit the training job.
+
+- `qstat -B` at 2026-12-23 21:08 EST: bob2 `Active` again (the Dec 21 outage is over).
+- `./train.sh submit` → **job 48056.bob2** (`jupiterq`, 8 CPUs, 16 GB, walltime 06:00:00). This is the full 35,000-step run of the LayerNorm/3-layer model from the entry above. Output goes to `train.48056.log`; follow it with `./train.sh watch 48056`.
+- When submitted, the job was queued (`Q`) with PBS comment "would exceed overall limit on resource ncpus in queue": it waits until jupiterq has free CPUs. Start time not yet observed.
+- When the job finishes it overwrites `model.npz` and `loss.png`. The job 46491 weights (old architecture, val 1.6118 at step 35,000) remain in git history, since `model.npz` is tracked.
+- **Next:** once it finishes, compare against job 46491 (validation at the same steps, full-context nats/byte), regenerate the samples, and check that `./train.sh watch` behaved on a real job (untested until now).
