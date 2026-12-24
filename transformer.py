@@ -1,25 +1,35 @@
-"""A byte-level decoder (MLP, attention, MLP, attention, MLP) with explicit derivatives.
+"""A byte-level GPT-style decoder with explicit derivatives.
 
+Four blocks, each a multi-head causal self-attention layer followed by a GELU MLP.
 Each sublayer reads a LayerNorm of the residual stream and adds its output back to it.
 
 Running this file trains the model and saves the best weights to model.npz.
 generate.py loads them back to sample text, so recall never needs retraining.
+
+The code is meant to move to JAX. The model functions use only operations that
+jax.numpy also has, never update an array in place, and keep the dtype of their
+inputs: constants are Python numbers, since numpy scalars would promote float32
+arrays to float64. Random numbers, data loading and printing stay outside them.
 """
 
 import json
+import math
 import os
 import signal
 import time
 from pathlib import Path
 import numpy as np
 
-# Tuned on 2026-12-21 (see notes.md). Training takes about 14 minutes on an M3 Pro.
+# The learning-rate schedule was tuned on 2026-12-21 for a smaller model, and its peak
+# lowered for this one on 2026-12-24 (see notes.md).
 seed = 7236
 context_length = 256  # Long enough to keep the question in view while answering.
-embedding_dim = 128
-hidden_dim = 512
+embedding_dim = 256
+hidden_dim = 1024
+n_heads = 4  # Attention heads per layer, each embedding_dim // n_heads wide.
+n_blocks = 4  # Each block is an attention layer followed by an MLP.
 batch_size = 16
-learning_rate = 0.003  # Peak rate, after the warmup. 0.004 collapsed for some seeds.
+learning_rate = 0.001  # Peak rate, after the warmup. 0.003 suited d = 128 but learns slowly here.
 warmup_steps = 200
 min_lr_fraction = 0.1  # The cosine decay ends at this fraction of the peak.
 n_iterations = 35_000
@@ -27,9 +37,11 @@ eval_interval = 500
 eval_windows = 512  # Fixed windows drawn once from each split for every evaluation.
 temperature = 0.7  # Default for generate.py. Lower values loop on "the the the".
 vocab_size = 256  # Every UTF-8 byte is a token.
+dtype = np.float32  # Weights and arithmetic. The derivative check runs in float64.
 # The sublayers in order, each as (kind, index among layers of that kind).
-layers = (('mlp', 1), ('attention', 1), ('mlp', 2), ('attention', 2), ('mlp', 3))
+layers = tuple((kind, i) for i in range(1, n_blocks + 1) for kind in ('attention', 'mlp'))
 norm_eps = 1e-5  # Added to the variance in every LayerNorm.
+gelu_scale = math.sqrt(2 / math.pi)  # GELU uses the tanh form, as in GPT-2.
 data_dir = Path(__file__).with_name('training')  # train.txt and val.txt from prepare_data.py
 text_file = None  # Set a UTF-8 path to train on one file instead, split 90/10.
 model_file = Path(__file__).with_name('model.npz')
@@ -40,7 +52,7 @@ progress_seconds = float(os.environ.get('TRAIN_PROGRESS', 0))
 
 def encode(text):
     """Convert text to UTF-8 bytes, so every string is in the vocabulary."""
-    return np.frombuffer(text.encode('utf-8'), dtype=np.uint8).astype(int)
+    return np.frombuffer(text.encode('utf-8'), dtype=np.uint8).astype(np.int32)
 
 
 def decode(tokens):
@@ -48,28 +60,37 @@ def decode(tokens):
 
 
 def load_splits():
-    """Return the training and validation bytes as read-only memory maps."""
+    """Return the training bytes in memory and the validation bytes as a memory map.
+
+    Every batch reads 16 random windows. From a memory map each is a separate read
+    from the file system, which on Lustre took about 80 ms each (1.3 s a batch) on
+    2026-12-24, so the training split (7.4 GB) is read once instead. Validation is
+    only read once, for the fixed evaluation windows.
+    """
     if text_file is not None:
-        data = np.memmap(text_file, dtype=np.uint8, mode='r')
+        data = np.fromfile(text_file, dtype=np.uint8)
         split = int(0.9 * len(data))
         return data[:split], data[split:]
     if not (data_dir / 'train.txt').exists():
         raise FileNotFoundError('Run prepare_data.py to fill the training folder.')
-    return [np.memmap(data_dir / f'{name}.txt', dtype=np.uint8, mode='r')
-            for name in ('train', 'val')]
+    return (np.fromfile(data_dir / 'train.txt', dtype=np.uint8),
+            np.memmap(data_dir / 'val.txt', dtype=np.uint8, mode='r'))
 
 
 def get_batch(data, rng, size=None):
     """Draw windows of T + 1 bytes from one split only."""
     starts = rng.integers(len(data) - context_length, size=size or batch_size)
-    windows = data[starts[:, None] + np.arange(context_length + 1)].astype(int)
+    windows = data[starts[:, None] + np.arange(context_length + 1)].astype(np.int32)
     return windows[:, :-1], windows[:, 1:]
 
 
-def initialize_parameters(rng, vocab_size, T, d, h):
+def initialize_parameters(rng, vocab_size, T, d, h, dtype=dtype):
     """Initialize embeddings and scale linear maps by inverse sqrt(fan-in)."""
+    if d % n_heads:
+        raise ValueError(f'An embedding width of {d} does not split into {n_heads} heads.')
+
     def matrix(m, n):
-        return rng.standard_normal((m, n)) / np.sqrt(m)
+        return rng.standard_normal((m, n)) / math.sqrt(m)
 
     p = dict(E=rng.normal(0, 0.2, (vocab_size, d)), P=rng.normal(0, 0.02, (T, d)))
     for n, (kind, i) in enumerate(layers, 1):
@@ -82,7 +103,12 @@ def initialize_parameters(rng, vocab_size, T, d, h):
     final = len(layers) + 1
     p[f'gamma{final}'], p[f'beta{final}'] = np.ones(d), np.zeros(d)
     p['W_out'] = matrix(d, vocab_size)
-    return p
+    return {name: w.astype(dtype) for name, w in p.items()}
+
+
+def one_hot(indices, n, dtype):
+    """Row indices[...] of the n x n identity, with shape indices.shape + (n,)."""
+    return (indices[..., None] == np.arange(n)).astype(dtype)
 
 
 def softmax(x):
@@ -98,21 +124,50 @@ def layer_norm(y, p, n):
     return y_hat * p[f'gamma{n}'] + p[f'beta{n}'], (y_hat, inv_std)
 
 
-def attention(x, p, layer):
-    """Causal self-attention, A V W_o. The caller adds the residual."""
+def split_heads(x):
+    """(B, T, d) -> (B, H, T, d/H). Head a gets the a-th block of d/H columns."""
+    B, T, d = x.shape
+    return x.reshape(B, T, n_heads, d // n_heads).transpose(0, 2, 1, 3)
+
+
+def merge_heads(x):
+    """(B, H, T, d/H) -> (B, T, d), placing the heads' columns side by side."""
+    B, H, T, d_head = x.shape
+    return x.transpose(0, 2, 1, 3).reshape(B, T, H * d_head)
+
+
+def attention(x, p, i):
+    """Causal multi-head self-attention, [A_1 V_1, ..., A_H V_H] W_o. The caller adds the residual."""
     T = x.shape[1]
-    q, k, v = (x @ p[f'W_{n}{layer}'] for n in 'qkv')
-    scores = q @ k.swapaxes(1, 2) / np.sqrt(q.shape[-1])  # (B, T, T)
-    mask = np.triu(np.full((T, T), -np.inf), k=1)
-    a = softmax(scores + mask)
-    u = a @ v
-    return u @ p[f'W_o{layer}'], (x, q, k, v, a, u)
+    q, k, v = (split_heads(x @ p[f'W_{n}{i}']) for n in 'qkv')  # (B, H, T, d/H)
+    q = q * q.shape[-1] ** -0.5  # Dividing Q by sqrt(d/H) is cheaper than dividing the scores.
+    scores = q @ k.swapaxes(-1, -2)  # (B, H, T, T)
+    causal = np.tril(np.ones((T, T), dtype=bool))  # Row t may only see columns up to t.
+    a = softmax(np.where(causal, scores, -np.inf))
+    u = merge_heads(a @ v)  # (B, T, d)
+    return u @ p[f'W_o{i}'], (x, q, k, v, a, u)
+
+
+def gelu(r):
+    """GELU in its tanh form, r s with s = (1 + tanh(sqrt(2/pi) (r + 0.044715 r^3))) / 2.
+
+    Also returns s, which the derivative reuses. Powers are written as products:
+    numpy has no fast path for r**3 and calls pow on every element.
+    """
+    s = 0.5 + 0.5 * np.tanh(r * (gelu_scale + gelu_scale * 0.044715 * (r * r)))
+    return r * s, s
+
+
+def gelu_derivative(r, s, z):
+    """d GELU/dr = s + 2 z (1 - s) sqrt(2/pi) (1 + 3 * 0.044715 r^2), given s and z = r s."""
+    return s + z * (1 - s) * (2 * gelu_scale + 6 * gelu_scale * 0.044715 * (r * r))
 
 
 def mlp(x, p, i):
-    """The same tanh network on every row, tanh(x W_up) W_down. The caller adds the residual."""
-    z = np.tanh(x @ p[f'W_up{i}'])
-    return z @ p[f'W_down{i}'], (x, z)
+    """The same GELU network on every row, GELU(x W_up) W_down. The caller adds the residual."""
+    r = x @ p[f'W_up{i}']
+    z, s = gelu(r)
+    return z @ p[f'W_down{i}'], (x, r, s, z)
 
 
 def forward(tokens, p):
@@ -140,20 +195,17 @@ def forward(tokens, p):
 
 def cross_entropy(logits, y):
     """Return mean negative log probability and its derivative w.r.t. logits."""
-    s = logits.reshape(-1, logits.shape[-1])
-    s = s - s.max(axis=1, keepdims=True)
-    target = np.arange(y.size), y.ravel()
+    s = logits - logits.max(axis=-1, keepdims=True)
     # Compute log probabilities before exponentiating to avoid log(0).
-    log_probs = s - np.log(np.exp(s).sum(axis=1, keepdims=True))
-    loss = -log_probs[target].mean()
-    ds = np.exp(log_probs)
-    ds[target] -= 1  # softmax minus one-hot targets
-    return loss, ds.reshape(logits.shape) / y.size
+    log_probs = s - np.log(np.exp(s).sum(axis=-1, keepdims=True))
+    targets = one_hot(y, logits.shape[-1], logits.dtype)
+    loss = -(log_probs * targets).sum() / y.size
+    return loss, (np.exp(log_probs) - targets) / y.size  # softmax minus one-hot targets
 
 
-def evaluate(p, x, y, chunk=256):
+def evaluate(p, x, y, chunk=64):
     """Mean cross-entropy over many windows, in chunks to bound memory."""
-    total = sum(cross_entropy(forward(x[i:i+chunk], p)[0], y[i:i+chunk])[0] * y[i:i+chunk].size
+    total = sum(float(cross_entropy(forward(x[i:i+chunk], p)[0], y[i:i+chunk])[0]) * y[i:i+chunk].size
                 for i in range(0, len(x), chunk))
     return total / y.size
 
@@ -175,30 +227,30 @@ def layer_norm_backward(dout, cache, p, n, grads):
 
 def mlp_backward(dout, cache, p, i, grads):
     """Store the MLP weight derivatives in grads and return d(loss)/d(input)."""
-    x, z = cache
+    x, r, s, z = cache
     grads[f'W_down{i}'] = outer_sum(z, dout)
-    dr = (dout @ p[f'W_down{i}'].T) * (1 - z**2)
+    dr = (dout @ p[f'W_down{i}'].T) * gelu_derivative(r, s, z)
     grads[f'W_up{i}'] = outer_sum(x, dr)
     return dr @ p[f'W_up{i}'].T
 
 
-def attention_backward(dout, cache, p, layer, grads):
+def attention_backward(dout, cache, p, i, grads):
     """Store the attention weight derivatives in grads and return d(loss)/d(input)."""
-    x, q, k, v, a, u = cache
-    grads[f'W_o{layer}'] = outer_sum(u, dout)
-    du = dout @ p[f'W_o{layer}'].T
-    da = du @ v.swapaxes(1, 2)
-    dv = a.swapaxes(1, 2) @ du
+    x, q, k, v, a, u = cache  # q is already divided by sqrt(d/H).
+    grads[f'W_o{i}'] = outer_sum(u, dout)
+    du = split_heads(dout @ p[f'W_o{i}'].T)  # (B, H, T, d/H)
+    da = du @ v.swapaxes(-1, -2)
+    dv = a.swapaxes(-1, -2) @ du
     # Each softmax row has Jacobian diag(a) - a a^T. Masked entries stay zero.
     ds = a * (da - (da * a).sum(axis=-1, keepdims=True))
-    ds /= np.sqrt(q.shape[-1])
-    dq = ds @ k
-    dk = ds.swapaxes(1, 2) @ q
+    dq = (ds @ k) * q.shape[-1] ** -0.5
+    dk = ds.swapaxes(-1, -2) @ q
 
     dx = 0
     for n, derivative in [('q', dq), ('k', dk), ('v', dv)]:
-        grads[f'W_{n}{layer}'] = outer_sum(x, derivative)
-        dx += derivative @ p[f'W_{n}{layer}'].T
+        derivative = merge_heads(derivative)
+        grads[f'W_{n}{i}'] = outer_sum(x, derivative)
+        dx = dx + derivative @ p[f'W_{n}{i}'].T
     return dx
 
 
@@ -216,10 +268,9 @@ def backward(dlogits, cache, p):
         dy = dy + layer_norm_backward(dnormed, norm_cache, p, n, grads)  # + residual path
 
     dx = dy
-    grads['E'] = np.zeros_like(p['E'])
-    np.add.at(grads['E'], tokens, dx)  # Repeated indices must accumulate.
-    grads['P'] = np.zeros_like(p['P'])
-    grads['P'][:tokens.shape[1]] = dx.sum(axis=0)
+    # Repeated bytes add up; the one-hot product sums them without an in-place update.
+    grads['E'] = outer_sum(one_hot(tokens, p['E'].shape[0], dx.dtype), dx)
+    grads['P'] = np.pad(dx.sum(axis=0), ((0, p['P'].shape[0] - tokens.shape[1]), (0, 0)))
     return grads
 
 
@@ -232,51 +283,57 @@ def learning_rate_at(step):
     if step <= warmup_steps:
         return learning_rate * step / warmup_steps
     progress = (step - warmup_steps) / (n_iterations - warmup_steps)
-    cosine = (1 + np.cos(np.pi * progress)) / 2
+    cosine = (1 + math.cos(math.pi * progress)) / 2
     return learning_rate * (min_lr_fraction + (1 - min_lr_fraction) * cosine)
 
 
 def adam(p, grads, m, v, step):
-    """Update parameters in place. Bias correction assumes steps start at 1."""
+    """Return the updated parameters and moments. Bias correction assumes steps start at 1."""
     beta1, beta2 = 0.9, 0.999
     lr = learning_rate_at(step)
-    for name, g in grads.items():
-        m[name] = beta1 * m[name] + (1 - beta1) * g
-        v[name] = beta2 * v[name] + (1 - beta2) * g**2
-        m_hat = m[name] / (1 - beta1**step)
-        v_hat = v[name] / (1 - beta2**step)
-        p[name] -= lr * m_hat / (np.sqrt(v_hat) + 1e-8)
-        if not np.isfinite(p[name]).all():
-            raise FloatingPointError(f"Nonfinite values in {name}")
+    m = {name: beta1 * m[name] + (1 - beta1) * g for name, g in grads.items()}
+    v = {name: beta2 * v[name] + (1 - beta2) * g**2 for name, g in grads.items()}
+    p = {name: w - lr * (m[name] / (1 - beta1**step)) / (np.sqrt(v[name] / (1 - beta2**step)) + 1e-8)
+         for name, w in p.items()}
+    return p, m, v
 
 
 def gradient_check():
-    """Compare every derivative on a tiny repeated-token batch."""
-    p = initialize_parameters(np.random.default_rng(7), 4, 4, 3, 5)
-    tokens = np.array([[0, 1, 0, 2], [3, 2, 1, 1]])
-    y = np.array([[1, 0, 2, 3], [2, 1, 1, 0]])
+    """Compare every derivative with finite differences on a tiny network, in float64."""
+    # Five positions but windows of four, so the last row of P must get a zero derivative.
+    p = initialize_parameters(np.random.default_rng(7), 4, 5, 2 * n_heads, 5, np.float64)
+    tokens = np.array([[0, 1, 0, 2], [3, 2, 1, 1]], dtype=np.int32)
+    y = np.array([[1, 0, 2, 3], [2, 1, 1, 0]], dtype=np.int32)
     logits, cache = forward(tokens, p)
     grads = backward(cross_entropy(logits, y)[1], cache, p)
+
+    def loss(name, w):
+        return cross_entropy(forward(tokens, {**p, name: w})[0], y)[0]
+
     eps = 1e-5
     for name, w in p.items():
-        numeric = np.empty_like(w)
-        for i in np.ndindex(w.shape):
-            original = w[i]
-            w[i] = original + eps
-            plus = cross_entropy(forward(tokens, p)[0], y)[0]
-            w[i] = original - eps
-            minus = cross_entropy(forward(tokens, p)[0], y)[0]
-            w[i] = original
-            numeric[i] = (plus - minus) / (2 * eps)
+        shifts = eps * np.eye(w.size).reshape(w.size, *w.shape)  # One element at a time.
+        numeric = np.array([(loss(name, w + s) - loss(name, w - s)) / (2 * eps)
+                            for s in shifts]).reshape(w.shape)
         g = grads[name]
         error = np.linalg.norm(g - numeric) / (np.linalg.norm(g) + np.linalg.norm(numeric))
         print(f'{name:7} relative gradient error {error:.3e}')
         if not (error < 1e-5 and np.linalg.norm(g) > 0):
             raise ArithmeticError(f'Gradient check failed for {name}')
 
+    # Training in float32 must stay in float32: one numpy float64 scalar would promote it.
+    p32 = {name: w.astype(np.float32) for name, w in p.items()}
+    logits32, cache32 = forward(tokens, p32)
+    loss32, dlogits32 = cross_entropy(logits32, y)
+    grads32 = backward(dlogits32, cache32, p32)
+    zeros = {name: np.zeros_like(w) for name, w in p32.items()}
+    updated = adam(p32, grads32, zeros, zeros, 1)
+    arrays = [logits32, loss32, *grads32.values(), *(w for d in updated for w in d.values())]
+    if promoted := {str(w.dtype) for w in arrays} - {'float32'}:
+        raise TypeError(f'float32 inputs gave {", ".join(sorted(promoted))} results')
+
     for t in range(1, tokens.shape[1]):
-        changed = tokens.copy()
-        changed[:, t:] = (changed[:, t:] + 1) % 4
+        changed = np.where(np.arange(tokens.shape[1]) >= t, (tokens + 1) % 4, tokens)
         np.testing.assert_allclose(forward(changed, p)[0][:, :t], logits[:, :t],
                                    atol=1e-12, rtol=0)
     print('Causality check passed')
@@ -297,7 +354,7 @@ def train(train_data, val_data):
     fixed = [get_batch(part, rng, eval_windows) for part in (train_data, val_data)]
     m = {name: np.zeros_like(w) for name, w in p.items()}
     v = {name: np.zeros_like(w) for name, w in p.items()}
-    best_loss = np.inf
+    best_loss = math.inf
     history = []
     start = last_report = time.monotonic()
     recent = []
@@ -307,10 +364,10 @@ def train(train_data, val_data):
             if step % eval_interval == 0 or step == n_iterations:
                 tr, val = [evaluate(p, x, y) for x, y in fixed]
                 if val < best_loss:
-                    best_loss, best_step = val, step
-                    best = {name: w.copy() for name, w in p.items()}
+                    # adam returns new arrays, so these are never overwritten: no copy needed.
+                    best_loss, best_step, best = val, step, p
                 history.append((step, tr, val))
-                print(f'{step:5}  {tr:7.4f}  {val:7.4f}  {np.exp(val):8.2f}', flush=True)
+                print(f'{step:5}  {tr:7.4f}  {val:7.4f}  {math.exp(val):8.2f}', flush=True)
             if step == n_iterations:
                 break
             x, y = get_batch(train_data, rng)
@@ -319,8 +376,10 @@ def train(train_data, val_data):
             grads = backward(dlogits, cache, p)
             if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
                 raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
-            adam(p, grads, m, v, step + 1)
-            recent.append(loss)
+            p, m, v = adam(p, grads, m, v, step + 1)
+            if bad := [name for name, w in p.items() if not np.isfinite(w).all()]:
+                raise FloatingPointError(f'Nonfinite values in {", ".join(bad)}')
+            recent.append(float(loss))
             if progress_seconds and time.monotonic() - last_report >= progress_seconds:
                 last_report = time.monotonic()
                 print(f'progress step {step + 1}/{n_iterations}  loss {np.mean(recent):.4f}  '
@@ -333,6 +392,11 @@ def train(train_data, val_data):
     return best, np.array(history), best_step, best_loss
 
 
+def architecture():
+    """What the weight shapes do not record: the sublayer order, heads and activation."""
+    return dict(layers=[kind for kind, _ in layers], n_heads=n_heads, activation='gelu')
+
+
 def save_model(path, p, info):
     """Write every weight array plus a JSON record of how they were trained."""
     np.savez(path, config=json.dumps(info), **p)
@@ -341,8 +405,9 @@ def save_model(path, p, info):
 def load_model(path=model_file):
     """Return the saved weights and their training record.
 
-    The shapes of the weights fix T, d, h and C, so editing the hyperparameters
-    above does not change a model that was already trained.
+    The shapes of the weights fix T, d, h and C, so editing those hyperparameters
+    above does not change a model that was already trained. The sublayer order,
+    number of heads and activation are recorded instead, and must match this code.
     """
     path = Path(path)
     if not path.exists():
@@ -350,10 +415,12 @@ def load_model(path=model_file):
     with np.load(path) as f:
         info = json.loads(str(f['config']))
         p = {name: f[name] for name in f.files if name != 'config'}
-    names = initialize_parameters(np.random.default_rng(0), 1, 1, 1, 1).keys()
-    if missing := [name for name in names if name not in p]:
-        raise KeyError(f'{path} is missing {", ".join(missing)}: it was trained with an '
-                       'older architecture. Retrain with ./train.sh (PBS) or ./train.sh train (here)')
+    saved = {key: info.get(key) for key in architecture()}
+    names = initialize_parameters(np.random.default_rng(0), 1, 1, n_heads, 1).keys()
+    if saved != architecture() or any(name not in p for name in names):
+        old = ', '.join(f'{key} {value}' for key, value in saved.items())
+        raise ValueError(f'{path.name} was trained with another architecture ({old}). '
+                         'Retrain with ./train.sh (PBS) or ./train.sh train (here)')
     return p, info
 
 
@@ -370,7 +437,7 @@ def generate(p, prompt, rng, n_tokens=200, temperature=temperature, stop=None):
     start = len(tokens)
     stop_tokens = encode(stop).tolist() if stop else None
     for _ in range(n_tokens):
-        logits, _ = forward(np.array([tokens[-T:]]), p)
+        logits, _ = forward(np.array([tokens[-T:]], dtype=np.int32), p)
         probs = softmax(logits[0, -1] / temperature)
         tokens.append(int(rng.choice(len(probs), p=probs)))
         if stop_tokens and tokens[start:][-len(stop_tokens):] == stop_tokens:
@@ -388,8 +455,9 @@ if __name__ == '__main__':
     gradient_check()
     train_data, val_data = load_splits()
     params, history, best_step, best_loss = train(train_data, val_data)
-    info = dict(layers=[kind for kind, _ in layers], context_length=context_length, embedding_dim=embedding_dim,
-                hidden_dim=hidden_dim, vocab_size=vocab_size, batch_size=batch_size,
+    info = dict(**architecture(), n_blocks=n_blocks, context_length=context_length,
+                embedding_dim=embedding_dim, hidden_dim=hidden_dim, vocab_size=vocab_size,
+                dtype=np.dtype(dtype).name, batch_size=batch_size,
                 learning_rate=learning_rate, warmup_steps=warmup_steps,
                 min_lr_fraction=min_lr_fraction, n_iterations=n_iterations,
                 last_eval_step=int(history[-1, 0]), eval_windows=eval_windows, seed=seed,

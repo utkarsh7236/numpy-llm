@@ -11,6 +11,11 @@
 # To talk to a trained model, use ./run.sh.
 set -e
 cd "$(dirname "$0")"
+# Reuse freed numpy arrays instead of returning them to the system: about 15% faster
+# training here (train.pbs sets the same for PBS jobs).
+export GLIBC_TUNABLES="${GLIBC_TUNABLES:-glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=17179869184:glibc.malloc.top_pad=268435456}"
+# Don't let numpy request huge pages: on ricky2 the kernel then stalls compacting memory.
+export NUMPY_MADVISE_HUGEPAGE="${NUMPY_MADVISE_HUGEPAGE:-0}"
 
 if [ ! -x .venv/bin/python ]; then
     python3 -m venv .venv
