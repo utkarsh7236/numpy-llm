@@ -9,16 +9,30 @@ Whenever the architecture, data, tokenization or training math changes:
 1. **`transformer.tex` → `transformer.pdf`**: update the math so it matches `transformer.py`, then recompile (`latexmk -pdf transformer.tex && latexmk -c`) and check the pages render cleanly. The PDF shows only the math needed, with no history, rationale or results.
 2. **`notes.md` (this file)**: add a dated entry to the log below with the full details: what was asked, what changed and why, files touched, parameter count, checks run and results. Update "Current model" too.
 
+ricky2 has no LaTeX. The PDF has been built with a standalone `tectonic` binary in the session scratchpad (see 2026-12-21 and 2026-12-24): `tectonic transformer.tex` in a scratch copy, then copy the PDF back.
+
+## Rule: keep `transformer.py` ready for JAX
+
+Utkarsh plans to port the code to JAX (stated 2026-12-24). Until then, write model code so that it ports directly:
+
+- Use only array operations that `jax.numpy` also has.
+- Never update an array in place (`a[i] = …`, `+=` on arrays, `np.add.at`, `out=`). Build new arrays instead (`np.where`, `np.pad`, one-hot products), and return new dicts (`adam` returns `p, m, v`).
+- Write constants as Python numbers (`math.sqrt(2 / math.pi)`, `x ** -0.5`). numpy 2 treats numpy scalars such as `np.sqrt(64)` or `np.cos(…)` as float64 and promotes float32 arrays with them.
+- Use int32 tokens (JAX's default integer).
+- Keep random numbers, data loading (`np.memmap`), checks that raise, and printing outside the model functions.
+- `gradient_check()` raises if a float32 forward, backward or Adam step returns any other dtype.
+
 ## Current model
 
-- Layers (since 2026-12-21, "three MLPs and LayerNorm"): embeddings → MLP 1 → attention 1 → MLP 2 → attention 2 → MLP 3 → LayerNorm → output projection. Each of the five sublayers is pre-norm, `Y + f(LN(Y))`, with its own LayerNorm gain and shift. MLPs are tanh, 128 → 512 → 128; attention is single-head and causal.
-- Tokens: UTF-8 bytes, `C = 256`. Context `T = 256`, `d = 128`, `h = 512`.
-- Parameters: **624,128** = `(C+T)d` 65,536 + `8d²` 131,072 + `6dh` 393,216 + `12d` 1,536 (LayerNorm) + `dC` 32,768. 5.0 MB as float64.
-- Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics.
-- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.003 over 200 steps, then follows a cosine down to 0.0003. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 14 min on an M3 Pro at T=64; slower at T=256.
-- Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `generate.py` loads it to sample, with no retraining.
+- Layers (since 2026-12-24, "four GPT-2 blocks"): embeddings → 4 × (attention → MLP) → LayerNorm → output projection. Each of the eight sublayers is pre-norm, `Y + f(LN(Y))`, with its own LayerNorm gain and shift (`gamma1…9`, `beta1…9`). Attention is causal with 4 heads, each 64 columns of Q, K and V; MLPs are GELU (tanh form), 256 → 1024 → 256.
+- Tokens: UTF-8 bytes, `C = 256`. Context `T = 256`, `d = 256`, `h = 1024`, `H = 4`.
+- Parameters: **3,346,944** = `(C+T)d` 131,072 + `16d²` 1,048,576 + `8dh` 2,097,152 + `18d` 4,608 (LayerNorm) + `dC` 65,536. 13.4 MB as float32.
+- Precision: float32 weights and arithmetic. The derivative check runs in float64 on a tiny network.
+- Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics. `load_splits` reads `train.txt` into memory at the start (48 s from Lustre on 2026-12-24) and memory-maps `val.txt`.
+- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.001 over 200 steps (0.003 until 2026-12-24), then follows a cosine down to 0.0001. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 0.9 s/step and 30 s per evaluation on the ricky2 login node (8 threads), so roughly 10 h; `train.pbs` asks for 24 h. Needs `GLIBC_TUNABLES` and `NUMPY_MADVISE_HUGEPAGE=0`, which `train.sh` and `train.pbs` set (see 2026-12-24).
+- Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `config` also records the layer order, heads and activation; `load_model` refuses a file whose record differs from the code. `generate.py` loads it to sample, with no retraining.
 - Run: `./train.sh` (train, then sample), `./train.sh train`, `./train.sh submit` (PBS on ricky2, then watch it), `./train.sh watch [job]`, `./run.sh` (chat with `model.npz`). Training is drawn live by `train_display.py`. Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
-- Latest result: `model.npz` is the **old** attention–MLP–attention model at T=256 (PBS job 46491, 2026-12-21): 1.612 nats/byte on the in-training 512 windows of the mixed `val.txt`, best at the last step. The current code cannot load it; the new architecture has not been fully trained.
+- Latest result: `model.npz` is the **previous** three-MLP model (tanh, float64, 624,128 parameters; PBS job 48056, 2026-12-23/24): 1.4154 nats/byte (perplexity 4.12) on the in-training 512 windows of the mixed `val.txt`, best at step 34,000 of 35,000, in 4.8 h on tpb204. It is committed in `7715e73`. The current code cannot load it; the four-block model has not been fully trained.
 
 ## Log
 
@@ -307,3 +321,44 @@ Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so th
 - `README.md`: one sentence on the layout. `results.txt` was not regenerated; it is still from an older model.
 
 **Checks:** stubbed replies (leading blank lines, whitespace only, long line, indented code) lay out correctly, and `--raw` returns the sampled text untouched. `./run.sh`, a single message and `--raw` all run with the job 48056 `model.npz`.
+
+### 2026-12-24: four GPT-2 blocks, 4 heads, GELU, float32 (Claude)
+
+**Asked:** after a feasibility estimate for 16 blocks (about 30–45 h for 35,000 steps), implement the four-block version and keep the rest of the proposal: multi-head attention, GELU, `d = 256`, `h = 1024`, and float32 instead of the float16 first asked for (numpy's float16 matrix product ran at 0.1 GFLOP/s on ricky2, about 3,000× slower than float64, since numpy has no fast float16 path on CPUs). Update `README.md` and `transformer.pdf` to match the code. Keep the code ready for the planned move to JAX (rule above).
+
+**Changes**
+- `transformer.py`:
+  - Hyperparameters: `embedding_dim` 128 → 256, `hidden_dim` 512 → 1024, new `n_heads = 4`, `n_blocks = 4` and `dtype = np.float32`; `layers` is now 4 × (attention, MLP). Batch, steps, warmup, the shape of the decay and initialization are unchanged. The peak learning rate is now 0.001 instead of 0.003, after the learning-rate runs below.
+  - Attention: `split_heads`/`merge_heads` reshape `(B, T, d)` ↔ `(B, H, T, d/H)`, so head `a` uses the `a`-th block of 64 columns of Q, K and V. Q is multiplied by `(d/H) ** -0.5` before the scores, which is cheaper than scaling the `(T, T)` scores and gives the same result. The mask uses `np.where`. Backward splits dU into heads; dQ = dS K / √d_h, dK = dSᵀ Q / √d_h (the cached Q already carries the scale).
+  - MLP: tanh → GELU in its tanh form (as in GPT-2, and the default of `jax.nn.gelu`). `gelu` returns `z = r s` and `s = (1 + tanh u)/2`; `gelu_derivative(r, s, z) = s + z (1 − s)(2c + 6 · 0.044715 c r²)`, `c = √(2/π)`, from `1 − tanh² u = 4s(1 − s)`. Powers are written as products: `r**3` calls `pow` on every element and made the MLP forward pass 357 ms instead of about 30 ms.
+  - JAX-portable rewrite: `cross_entropy` and the `E` gradient use one-hot arrays instead of `ds[target] -= 1` and `np.add.at`; the `P` gradient uses `np.pad`; `adam` returns new `p, m, v`, so `train` keeps the best weights without copying; `learning_rate_at` uses `math` (an `np.cos` result would promote every float32 update to float64); tokens are int32; the nonfinite-parameter check moved from `adam` to `train`.
+  - `gradient_check`: float64, tiny network `C = 4`, `T = 5` (one more position than the windows, so the padded `P` gradient is checked), `d = 2 · n_heads`, `h = 5`; finite differences use `np.eye` shifts instead of writing into the weights; causality check builds the changed tokens with `np.where`; new check that a float32 forward, backward and Adam step stay float32.
+  - `evaluate` chunks 256 → 64 windows: 256 windows with 4 heads would need about 5 GB of attention arrays.
+  - `load_splits` reads `train.txt` into memory with `np.fromfile` instead of memory-mapping it; `val.txt` stays a memory map, since it is only read once for the fixed evaluation windows. During the stability run below, the process spent more than half its time in the Lustre client's synchronous read (`cl_sync_io_wait`), and timing `get_batch` alone gave 1.25 s a batch (16 random reads of about 80 ms each). Earlier in the same run the reads cost about 0.1 s a step, so Lustre latency varies a lot. Loading takes 48 s and 7.4 GB of RAM; training uses about 10 GB of the 16 GB the job requests. The bytes, and so the batches, are unchanged.
+  - `architecture()` (layer order, `n_heads`, activation) is saved in `model.npz`'s `config` with `n_blocks` and `dtype`. `load_model` refuses a file whose record differs, with a `ValueError` naming the saved layout. This catches the job 48056 model, whose weight names (`W_up1`, …) would otherwise load into the GELU code.
+- `generate.py`: the "Loaded" line shows blocks and heads; a missing or mismatched `model.npz` exits with the message instead of a traceback.
+- `train.pbs`, `train.sh`: `GLIBC_TUNABLES` keeps freed blocks of up to 32 MB in the process (`mmap_threshold` 32 MB, `trim_threshold` 16 GB, `top_pad` 256 MB). By default glibc hands each freed 17 MB intermediate array back to the system, and the next one is faulted in and zeroed again. Measured on the login node: 1.16–1.20 s/step → 0.97–1.01 s/step in a synthetic loop. They also set `NUMPY_MADVISE_HUGEPAGE=0`. ricky2 runs transparent huge pages with `defrag=madvise`, and numpy requests huge pages for large arrays, so those page faults try to compact memory in place. `/proc/vmstat` showed 727,080 compaction stalls since boot, 98% failed, and about 22 new ones a second while training. Two runs started together: reading `train.txt` into memory took 48 s with the variable set and 407 s without it. `train.sh` keeps values already set in the environment. `train.pbs` walltime 6 h → 24 h (jupiterq allows up to 96 h), with a comment on time and memory.
+- `transformer.tex` → `transformer.pdf`: `d = 256`; multi-head attention (column blocks, per-head scores and backward); GELU and its derivative; four blocks (8 sublayers, LN⁽⁹⁾); N = 3,346,944; single precision and the float64 derivative check; η = 0.001; generation up to 2,000 characters or a new `User:` turn (the old text said 200). Built with `tectonic` 0.17.0, the official x86_64 musl release, whose SHA-256 matched the digest GitHub lists for it, kept only in the session scratchpad. No warnings and no overfull or underfull boxes; all 4 pages checked by eye.
+- `README.md`: a line on the JAX plan; architecture text, diagram (one block drawn, repeated 4×) and tables; how `model.npz` records the architecture; the Training table (learning rate, data in memory, time) with paragraphs on the learning-rate runs and on speed; results (job 48056 added; the current code untrained); file table.
+
+**Checks** (ricky2 login node, in `numpy-llm/`, 8 BLAS threads unless stated)
+- Derivative check: all 45 arrays pass, largest relative error 4.2e-9 (`W_k3`); causality and float32 dtype checks pass; 3.5 s.
+- Multi-head attention matches a plain loop over heads in float64 (largest difference 3.6e-15). The tanh form of GELU is within 4.7e-4 of the exact erf form on [−6, 6].
+- Full size: 3,346,944 parameters, all float32, and a training step keeps everything float32. Save → load round trip is identical; `model.npz` is 13.4 MB. The job 48056 `model.npz` is refused with the architecture message, and `generate.py hi` exits 1 with it.
+- Memory: with the data memory-mapped, peak RSS was 1.0 GB while training and 2.3 GB during an evaluation of 512 windows. With `train.txt` in memory, a training run peaked at 9.6 GB (the job asks for 16 GB).
+- Speed: element-wise numpy work (softmax over 4 heads, GELU, LayerNorm) is about 60% of a step and runs on one core; matrix products are about 0.35 s. My estimate of 8–11 h for 35,000 steps before this change came from a one-head tanh benchmark and was too low. Generation: 27 ms per byte with 4 BLAS threads (37 ms with 1) at full context, so a 2,000-byte reply takes about a minute.
+- Learning-rate runs: real data, the first 1,000 steps of the real schedule (so the rate stays at its peak after step 200), and identical batches in every run. Validation loss on the 512 fixed windows:
+
+  | Peak rate | Step 500 | Step 1,000 | Training loss near step 950–990 |
+  |---|---|---|---|
+  | 0.003 | 2.669 | 2.609 | 2.54–2.63 (flat from step 600) |
+  | 0.002 | 2.646 | not finished when written | 2.29–2.33 |
+  | **0.001** | 2.630 | **2.158** | 2.17–2.20 |
+  | job 48056, three-MLP model at 0.003 | 2.663 | 2.479 | |
+
+  No run diverged. The peak is now 0.001. A lower rate (such as 0.0005) was not tried, and 1,000 steps do not show which rate ends best after 35,000.
+- Timing from these runs: 0.83–0.88 s/step with `train.txt` in memory, and 31–34 s per evaluation with `NUMPY_MADVISE_HUGEPAGE=0`, against 160–239 s with huge pages requested. The 0.003 run, still reading the memory map, went from 1.1 s/step to 2.3–3.2 s/step as Lustre slowed.
+- End to end: a scratch copy with `d = 32`, `h = 64`, 20 steps on 60 KB of text ran `python transformer.py` through the derivative check, training, `model.npz` (its `config` records `layers`, `n_heads` 4, `activation` gelu, `dtype` float32, `learning_rate` 0.001) and `loss.png`; `generate.py` loaded it and sampled. `sh -n train.sh` and `bash -n train.pbs` pass.
+- The test suite in `test/` (written in a parallel Claude session; see `test/README.md`) passes on this state: 197 tests with 2,147 cases in 28 s, apart from its 2 recorded known bugs (sparkline rounding in `train_display.py`, and `train()` raising `UnboundLocalError` when stopped during the first evaluation).
+
+**Next:** `./train.sh` (24 h walltime) and compare with job 48056 at the same steps (2.663 / 2.479 at 500 / 1,000; best 1.4154). Its first 1,000 steps should be close to the 0.001 run above (2.630 / 2.158), up to rounding differences on another CPU. Then regenerate `results.txt`. Later: a lower peak rate is worth one short run; porting to JAX should remove most of the step time, since XLA fuses the element-wise work; a KV cache would make generation much faster.
