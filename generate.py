@@ -72,9 +72,13 @@ def main():
     parser.add_argument('--chat', action='store_true', help='reply to messages typed one at a time')
     args = parser.parse_args()
 
-    params, info = transformer.load_model(args.model)
+    try:
+        params, info = transformer.load_model(args.model)
+    except (FileNotFoundError, ValueError) as error:
+        raise SystemExit(error)
     T, d = params['P'].shape
-    print(f"Loaded {args.model}: T={T}, d={d}, h={params['W_up1'].shape[1]}, "
+    print(f"Loaded {args.model}: {transformer.n_blocks} blocks, {transformer.n_heads} heads, "
+          f"T={T}, d={d}, h={params['W_up1'].shape[1]}, "
           f"{sum(w.size for w in params.values()):,} parameters, "
           f"validation loss {info['val_loss']:.3f} at step {info['best_step']:,}\n")
 

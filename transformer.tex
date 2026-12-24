@@ -8,6 +8,7 @@
 \newcommand{\attn}{\mathrm{Attn}}
 \newcommand{\mlp}{\mathrm{MLP}}
 \newcommand{\LN}{\mathrm{LN}}
+\newcommand{\gelu}{\mathrm{GELU}}
 \title{A Character-Level Transformer}
 \author{Utkarsh Mali}
 \date{December 2026}
@@ -23,34 +24,42 @@ c_i&\texttt{H}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}\\
 c_{i+1}&\texttt{u}&\texttt{b}&\texttt{b}&\texttt{l}&\texttt{e}
 \end{array}
 \end{equation}
-We read the text as UTF-8 bytes and treat each byte as a character, so there are $C=256$ possible characters. We associate a vector of length $d=128$ with each character and each of the $T=256$ positions in the string. Adding the two, we have
+We read the text as UTF-8 bytes and treat each byte as a character, so there are $C=256$ possible characters. We associate a vector of length $d=256$ with each character and each of the $T=256$ positions in the string. Adding the two, we have
 \begin{equation}
  X_i=E_{c_i}+P_i.
 \end{equation}
 In the above example, $X_3-X_4=P_3-P_4$ since both characters are \texttt{b}.
 
 \subsection{Self-attention}
-How much does the $j$th character contribute to the prediction at $i$? For an input $Y$ with rows $Y_i$, we first compute the queries, keys and values
+How much does the $j$th character contribute to the prediction at $i$? We answer this separately in $H=4$ heads, each of width $d_h=d/H=64$. For an input $Y$ with rows $Y_i$, we first compute the queries, keys and values
 \begin{equation}
- Q=YW_q,\qquad K=YW_k,\qquad V=YW_v.
+ Q=YW_q,\qquad K=YW_k,\qquad V=YW_v,
 \end{equation}
-Taking the dot product of the $i$th query with each of the first $i$ keys gives us the scores which we normalize to obtain the weights
+and split the columns of each into $H$ consecutive blocks of $d_h$, so that head $a$ has $Q^{(a)}$, $K^{(a)}$ and $V^{(a)}$. In each head, taking the dot product of the $i$th query with each of the first $i$ keys gives us the scores which we normalize to obtain the weights
 \begin{equation}
- S_{ij}=\frac{Q_i K_j^\top}{\sqrt d},\qquad
- A_{ij}=\begin{cases}
- \displaystyle\frac{\exp S_{ij}}{\sum_{k=1}^i\exp S_{ik}}&j\leq i,\\
+ S^{(a)}_{ij}=\frac{Q^{(a)}_i K^{(a)\top}_j}{\sqrt{d_h}},\qquad
+ A^{(a)}_{ij}=\begin{cases}
+ \displaystyle\frac{\exp S^{(a)}_{ij}}{\sum_{k=1}^i\exp S^{(a)}_{ik}}&j\leq i,\\
  0&j>i.
  \end{cases}
 \end{equation}
-We can now take a weighted average of the values and project it by $W_o$,
+We can now take a weighted average of each head's values, place the heads side by side and project by $W_o$,
 \begin{equation}
- U_i=\sum_{j=1}^i A_{ij}V_j,\qquad \attn(Y)=UW_o.
+ U^{(a)}_i=\sum_{j=1}^i A^{(a)}_{ij}V^{(a)}_j,\qquad
+ U=\left[U^{(1)}\,\cdots\,U^{(H)}\right],\qquad
+ \attn(Y)=UW_o.
 \end{equation}
 
 \subsection{Feedforward network}
-The feedforward network acts on each row of $Y$ separately, with a hidden layer of size $h=512$,
+The feedforward network acts on each row of $Y$ separately, with a hidden layer of size $h=1024$,
 \begin{equation}
- R=YW_{\rm up},\qquad Z=\tanh R,\qquad \mlp(Y)=ZW_{\rm down}.
+ R=YW_{\rm up},\qquad Z=\gelu(R),\qquad \mlp(Y)=ZW_{\rm down},
+\end{equation}
+where $\gelu$ acts on each element in its tanh form,
+\begin{equation}
+ \gelu(r)=r\,s(r),\qquad
+ s(r)=\tfrac12\left[1+\tanh u(r)\right],\qquad
+ u(r)=\sqrt{2/\pi}\,\left(r+0.044715\,r^3\right).
 \end{equation}
 
 \subsection{Layer normalization}
@@ -63,19 +72,19 @@ Each row $Y_i$ is shifted and scaled to zero mean and unit variance over its $d$
 \end{equation}
 with $\epsilon=10^{-5}$.
 
-\subsection{Feedforward, attention, feedforward, attention, feedforward}
-We use three feedforward networks and place two attention layers between them, each with its own weights,
+\subsection{Four blocks}
+We stack four blocks, each an attention layer followed by a feedforward network, all with their own weights,
 \begin{equation}
- (f_1,\ldots,f_5)=\left(\mlp^{(1)},\attn^{(1)},\mlp^{(2)},\attn^{(2)},\mlp^{(3)}\right).
+ (f_1,\ldots,f_8)=\left(\attn^{(1)},\mlp^{(1)},\attn^{(2)},\mlp^{(2)},\attn^{(3)},\mlp^{(3)},\attn^{(4)},\mlp^{(4)}\right).
 \end{equation}
-Each of these five sublayers reads a normalized copy of its input and adds its output back,
+Each of these eight sublayers reads a normalized copy of its input and adds its output back,
 \begin{equation}
  Y^{(0)}=X,\qquad
  Y^{(n)}=Y^{(n-1)}+f_n\!\left(\LN^{(n)}\big(Y^{(n-1)}\big)\right),
 \end{equation}
 where each $\LN^{(n)}$ has its own $\gamma^{(n)}$ and $\beta^{(n)}$. A final normalization gives the scores for the next character,
 \begin{equation}
- G=\LN^{(6)}\big(Y^{(5)}\big),\qquad
+ G=\LN^{(9)}\big(Y^{(8)}\big),\qquad
  L=GW_{\out},\qquad
  p_{ic}\equiv p(c_{i+1}=c|c_1,\ldots,c_i)
  =\frac{\exp L_{ic}}{\sum_{c'}\exp L_{ic'}}.
@@ -105,34 +114,41 @@ This gives us all the weight derivatives. Working backwards from $L$, we have $\
  -\frac1d\sum_l\grad{\hat Y}_{il}
  -\hat Y_{ik}\,\frac1d\sum_l\grad{\hat Y}_{il}\hat Y_{il}\right).
 \end{align}
-For an attention layer $O=\attn(Y)$, given $\grad O$,
+For an attention layer $O=\attn(Y)$, given $\grad O$, we have $\grad U=\grad O W_o^\top$, which we split into heads $\grad U^{(a)}$ like $U$. In each head,
 \begin{equation}
- \grad U=\grad O W_o^\top,\qquad
- \grad A=\grad U V^\top,\qquad
- \grad V=A^\top\grad U.
+ \grad A^{(a)}=\grad U^{(a)} V^{(a)\top},\qquad
+ \grad V^{(a)}=A^{(a)\top}\grad U^{(a)}.
 \end{equation}
-Since each $A_{ik}$ depends on all the scores in the $i$th row up to $i$, we have
+Since each $A_{ik}$ depends on all the scores in the $i$th row up to $i$, we have in each head
 \begin{align}
  \frac{\partial A_{ik}}{\partial S_{ij}}&=A_{ik}(\delta_{kj}-A_{ij}),\\
  \grad S_{ij}&=\sum_k\grad A_{ik}\frac{\partial A_{ik}}{\partial S_{ij}}
  = A_{ij}\left(\grad A_{ij}-\sum_k A_{ik}\grad A_{ik}\right).
 \end{align}
 In particular, $\grad S_{ij}=0$ for $j>i$. Finally,
-\begin{align}
- \grad Q&=\frac{\grad S K}{\sqrt d},\qquad
- \grad K=\frac{\grad S^\top Q}{\sqrt d},\\
- \grad Y&=\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
-\end{align}
+\begin{equation}
+ \grad Q^{(a)}=\frac{\grad S^{(a)} K^{(a)}}{\sqrt{d_h}},\qquad
+ \grad K^{(a)}=\frac{\grad S^{(a)\top} Q^{(a)}}{\sqrt{d_h}},
+\end{equation}
+and placing the heads side by side as in $U$ gives $\grad Q$, $\grad K$ and $\grad V$, so that
+\begin{equation}
+ \grad Y=\grad QW_q^\top+\grad KW_k^\top+\grad VW_v^\top.
+\end{equation}
 For a feedforward network $O=\mlp(Y)$,
 \begin{equation}
- \grad R=(\grad O W_{\rm down}^\top)\odot(1-Z^2),\qquad
+ \grad R=(\grad O W_{\rm down}^\top)\odot\gelu'(R),\qquad
  \grad Y=\grad R W_{\rm up}^\top,
 \end{equation}
-where $\odot$ denotes element-wise multiplication. The final normalization gives $\grad Y^{(5)}$ from $\grad G$. Since $Y^{(n-1)}$ enters $Y^{(n)}$ both directly and through $f_n\circ\LN^{(n)}$, applying the two rules above in turn gives
+where $\odot$ denotes element-wise multiplication. Since $1-\tanh^2u=4s(1-s)$,
+\begin{equation}
+ \gelu'(r)=s(r)+2r\,s(r)\left[1-s(r)\right]u'(r),\qquad
+ u'(r)=\sqrt{2/\pi}\,\left(1+3\times0.044715\,r^2\right).
+\end{equation}
+The final normalization gives $\grad Y^{(8)}$ from $\grad G$. Since $Y^{(n-1)}$ enters $Y^{(n)}$ both directly and through $f_n\circ\LN^{(n)}$, applying the two rules above in turn gives
 \begin{equation}
  \grad Y^{(n-1)}=\grad Y^{(n)}
  +\left(\frac{\partial\,(f_n\circ\LN^{(n)})}{\partial Y}\right)^{\!\top}\grad Y^{(n)},
- \qquad n=5,4,\ldots,1,
+ \qquad n=8,7,\ldots,1,
 \end{equation}
 where the first term comes from the residual connection. This ends with $\grad X=\grad Y^{(0)}$.
 Summing over occurrences of the same character or the same position, respectively,
@@ -142,19 +158,19 @@ Summing over occurrences of the same character or the same position, respectivel
 \end{equation}
 
 \section{Training}
-For $C=256$ characters and a hidden layer of size $h=512$, the total number of free parameters is
+For $C=256$ characters and a hidden layer of size $h=1024$, the total number of free parameters is
 \begin{equation}
- N=\underbrace{(C+T)d}_{E,P}+\underbrace{8d^2}_{\attn^{(1,2)}}
- +\underbrace{6dh}_{\mlp^{(1,2,3)}}+\underbrace{12d}_{\gamma^{(1\ldots6)},\beta^{(1\ldots6)}}
- +\underbrace{dC}_{W_{\out}}=624{,}128.
+ N=\underbrace{(C+T)d}_{E,P}+\underbrace{16d^2}_{\attn^{(1\ldots4)}}
+ +\underbrace{8dh}_{\mlp^{(1\ldots4)}}+\underbrace{18d}_{\gamma^{(1\ldots9)},\beta^{(1\ldots9)}}
+ +\underbrace{dC}_{W_{\out}}=3{,}346{,}944.
 \end{equation}
 For a weight matrix $W$ with $m$ rows, we initialize each element independently as
 \begin{equation}
  W_{ij}\sim\mathcal N(0,1/m),\qquad E_{ij}\sim\mathcal N(0,0.2^2),
  \qquad P_{ij}\sim\mathcal N(0,0.02^2),
 \end{equation}
-and start every normalization at $\gamma=1$, $\beta=0$.
-We can check the above derivatives by varying one parameter $\theta$ at a time on a smaller network and comparing $\grad\theta$ with
+and start every normalization at $\gamma=1$, $\beta=0$. We store the parameters and do all arithmetic in single precision.
+We can check the above derivatives in double precision by varying one parameter $\theta$ at a time on a smaller network and comparing $\grad\theta$ with
 \begin{equation}
  \frac{\mathcal L(\theta+\epsilon)-\mathcal L(\theta-\epsilon)}{2\epsilon},
  \qquad \epsilon=10^{-5}.
@@ -168,7 +184,7 @@ Our text is one million instruction-following conversations and 664{,}000 astrop
  \theta_t&=\theta_{t-1}-\eta_t\,\frac{\hat m_t}{\sqrt{\hat v_t}+10^{-8}},&
  \eta_t&=\eta\min\!\left(\frac{t}{t_w},\,0.1+0.45\left[1+\cos\frac{\pi(t-t_w)}{t_{\max}-t_w}\right]\right),
 \end{align}
-so the learning rate rises linearly to $\eta=0.003$ over $t_w=200$ steps and then decays to $0.1\eta$ at $t_{\max}=35{,}000$.
+so the learning rate rises linearly to $\eta=0.001$ over $t_w=200$ steps and then decays to $0.1\eta$ at $t_{\max}=35{,}000$.
 Every 500 steps we evaluate $\mathcal L$ on the same 512 strings from each set. We keep the parameters corresponding to the lowest validation loss,
 \begin{equation}
  t_*=\underset{t\in\{0,500,\ldots,35000\}}{\arg\min}\,\mathcal L_{\rm val}(t),
@@ -181,5 +197,5 @@ Given a prompt of length $n$, we take the last $r=\min(n,256)$ characters and co
  p_\tau(c|c_{n-r+1},\ldots,c_n)
  =\frac{\exp(L_{rc}/\tau)}{\sum_{c'}\exp(L_{rc'}/\tau)}.
 \end{equation}
-We append this character to the prompt and repeat until we have drawn 200 characters.
+We append this character to the prompt and repeat until we have drawn 2{,}000 characters, or until the new text starts another turn of the conversation with a new line followed by \texttt{User:}.
 \end{document}

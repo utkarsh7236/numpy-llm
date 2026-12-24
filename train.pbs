@@ -3,10 +3,13 @@
 # creates .venv and training/ on the login node (compute nodes do not download).
 # Output streams to train.<job number>.log in this folder. If the job is
 # stopped (qdel or walltime), the best weights so far are still saved.
+# The four-block model takes about 0.9 s a step on the ricky2 login node, so 35,000
+# steps need roughly 10 h there; the walltime leaves room for a slower or busier node.
+# Memory: train.txt is read into RAM (7.4 GB), and training peaks near 10 GB.
 #PBS -N numpy-llm
 #PBS -q jupiterq
 #PBS -l select=1:ncpus=8:mem=16gb
-#PBS -l walltime=06:00:00
+#PBS -l walltime=24:00:00
 #PBS -j oe
 
 set -eu
@@ -23,6 +26,14 @@ fi
 threads="${NCPUS:-8}"
 export OPENBLAS_NUM_THREADS="$threads" OMP_NUM_THREADS="$threads"
 export MPLBACKEND=Agg
+# numpy makes a new array for every intermediate result. Keeping freed blocks of up to
+# 32 MB in the process, instead of handing them back to the system to be faulted in and
+# zeroed again, makes a training step about 15% faster.
+export GLIBC_TUNABLES=glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=17179869184:glibc.malloc.top_pad=268435456
+# numpy asks the kernel for huge pages for large arrays. Where memory is fragmented,
+# each such page fault can stall while the kernel tries to compact memory: on the
+# login node, reading train.txt into memory took 407 s with this on and 48 s with it off.
+export NUMPY_MADVISE_HUGEPAGE=0
 # A progress line every 5 s, which ./train.sh watch draws as a progress bar.
 export TRAIN_PROGRESS=5
 
