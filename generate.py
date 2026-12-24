@@ -4,14 +4,17 @@ Usage: .venv/bin/python generate.py [message ...] [--temperature 0.7] [--tokens 
                                     [--model model.npz] [--seed 7237] [--raw] [--chat]
 
 Each message is wrapped as "User: <message>\\nAssistant:", the format the model was
-trained on, and sampling stops when the model starts the next "User:" turn. --raw
-continues the text as given instead. With no message, three example prompts are
+trained on, and sampling stops when the model starts the next "User:" turn. Replies are
+shown chat-style: the speaker on its own line, then the reply without surrounding
+whitespace, wrapped to the terminal. --raw continues the text as given instead. With no message, three example prompts are
 sampled and written to results.txt. --chat reads one message at a time from the
 terminal and replies to each until an empty line, "exit" or Ctrl-D. Every message is
 answered on its own: earlier turns are not fed back in.
 """
 
 import argparse
+import shutil
+import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -28,21 +31,34 @@ def reply(params, message, rng, args):
     prompt = message if args.raw else f'User: {message}\nAssistant:'
     stop = None if args.raw else '\nUser:'
     text = transformer.generate(params, prompt, rng, args.tokens, args.temperature, stop)
-    return text[len(prompt):]
+    text = text[len(prompt):]
+    return text if args.raw else text.strip()
+
+
+def layout(text):
+    """Lay out a reply under its speaker label, wrapped at word boundaries.
+
+    Line breaks and indentation in the reply are kept, so lists and code survive.
+    """
+    width = min(shutil.get_terminal_size().columns, 100)
+    lines = [textwrap.fill(line, width, break_long_words=False, break_on_hyphens=False,
+                           subsequent_indent=line[:len(line) - len(line.lstrip())])
+             if len(line) > width else line for line in text.split('\n')]
+    return 'Assistant:\n' + ('\n'.join(lines) or '(empty reply)')
 
 
 def chat(params, rng, args):
     print('Type a message and press Enter. An empty line, "exit" or Ctrl-D quits.\n')
     while True:
         try:
-            message = input('> ' if args.raw else 'User: ').strip()
+            message = input('> ' if args.raw else 'You: ').strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
         if not message or message.lower() in ('exit', 'quit'):
             return
-        label = '' if args.raw else 'Assistant:'
-        print(f'{label}{reply(params, message, rng, args)}\n', flush=True)
+        text = reply(params, message, rng, args)
+        print(f'{text}\n' if args.raw else f'\n{layout(text)}\n', flush=True)
 
 
 def main():
@@ -67,8 +83,9 @@ def main():
         return chat(params, rng, args)
     samples = []
     for message in args.messages or examples:
-        prompt = message if args.raw else f'User: {message}\nAssistant:'
-        samples.append(f'Temperature {args.temperature}\n{prompt}{reply(params, message, rng, args)}')
+        text = reply(params, message, rng, args)
+        shown = message + text if args.raw else f'You: {message}\n\n{layout(text)}'
+        samples.append(f'Temperature {args.temperature}\n{shown}')
         print(samples[-1], end='\n\n', flush=True)
     if not args.messages:
         Path('results.txt').write_text('\n\n'.join(samples) + '\n', encoding='utf-8')

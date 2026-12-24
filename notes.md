@@ -294,6 +294,16 @@ Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so th
 
 - `qstat -B` at 2026-12-23 21:08 EST: bob2 `Active` again (the Dec 21 outage is over).
 - `./train.sh submit` → **job 48056.bob2** (`jupiterq`, 8 CPUs, 16 GB, walltime 06:00:00). This is the full 35,000-step run of the LayerNorm/3-layer model from the entry above. Output goes to `train.48056.log`; follow it with `./train.sh watch 48056`.
-- When submitted, the job was queued (`Q`) with PBS comment "would exceed overall limit on resource ncpus in queue": it waits until jupiterq has free CPUs. Start time not yet observed.
+- When submitted, the job was queued (`Q`) with PBS comment "would exceed overall limit on resource ncpus in queue": it waits until jupiterq has free CPUs. It started at 22:16 EST on tpb204 (8 CPUs; the node's load average was about 45 of 80 cores). Step time was 0.80 s for the first few hundred steps, which would have needed 7.7 h and overrun the 6 h walltime, then dropped to about 0.47 s; at 22:42 (step 2,713) the projected total was about 4.6 h, inside the walltime. Validation 1.992 at step 2,000 and 1.900 at 2,500.
 - When the job finishes it overwrites `model.npz` and `loss.png`. The job 46491 weights (old architecture, val 1.6118 at step 35,000) remain in git history, since `model.npz` is tracked.
 - **Next:** once it finishes, compare against job 46491 (validation at the same steps, full-context nats/byte), regenerate the samples, and check that `./train.sh watch` behaved on a real job (untested until now).
+
+### 2026-12-24: chat-style reply layout (Claude)
+
+**Asked:** strip the leading whitespace from replies and show them in the usual ChatGPT-like format.
+
+- `generate.py`: `reply()` strips whitespace around the reply. New `layout()` prints `Assistant:` on its own line, then the reply wrapped at word boundaries (terminal width, at most 100 columns), keeping its line breaks and indentation; an empty reply shows as `(empty reply)`. The typed prompt is now `You: `. Single-message output and future `results.txt` files use the same layout. `--raw` is unchanged.
+- Display only: the model still sees `User: …\nAssistant:`, so sampling, `transformer.py`, the PDF and `model.npz` are unaffected.
+- `README.md`: one sentence on the layout. `results.txt` was not regenerated; it is still from an older model.
+
+**Checks:** stubbed replies (leading blank lines, whitespace only, long line, indented code) lay out correctly, and `--raw` returns the sampled text untouched. `./run.sh`, a single message and `--raw` all run with the job 48056 `model.npz`.
