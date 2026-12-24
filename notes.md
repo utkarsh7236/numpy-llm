@@ -22,6 +22,10 @@ Utkarsh plans to port the code to JAX (stated 2026-12-24). Until then, write mod
 - Keep random numbers, data loading (`np.memmap`), checks that raise, and printing outside the model functions.
 - `gradient_check()` raises if a float32 forward, backward or Adam step returns any other dtype.
 
+## Rule: run the tests after a change
+
+`.venv/bin/python test --changed` tests what changed and says which failures are acceptable. Once a change is intended, record it with `.venv/bin/python test --accept --intended NAME ...`. See `test/README.md`.
+
 ## Current model
 
 - Layers (since 2026-12-24, "four GPT-2 blocks"): embeddings → 4 × (attention → MLP) → LayerNorm → output projection. Each of the eight sublayers is pre-norm, `Y + f(LN(Y))`, with its own LayerNorm gain and shift (`gamma1…9`, `beta1…9`). Attention is causal with 4 heads, each 64 columns of Q, K and V; MLPs are GELU (tanh form), 256 → 1024 → 256.
@@ -362,3 +366,25 @@ Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so th
 - The test suite in `test/` (written in a parallel Claude session; see `test/README.md`) passes on this state: 197 tests with 2,147 cases in 28 s, apart from its 2 recorded known bugs (sparkline rounding in `train_display.py`, and `train()` raising `UnboundLocalError` when stopped during the first evaluation).
 
 **Next:** `./train.sh` (24 h walltime) and compare with job 48056 at the same steps (2.663 / 2.479 at 500 / 1,000; best 1.4154). Its first 1,000 steps should be close to the 0.001 run above (2.630 / 2.158), up to rounding differences on another CPU. Then regenerate `results.txt`. Later: a lower peak rate is worth one short run; porting to JAX should remove most of the step time, since XLA fuses the element-wise work; a KV cache would make generation much faster.
+
+### 2026-12-24: test suite in `test/` (Claude)
+
+**Asked:** a test suite that checks every function, all logic and every math operation, alone and in combination, so that a failure at any step is caught, and that can tell acceptable failures (the code was changed on purpose) from unacceptable ones.
+
+**Changes**
+- New folder `test/`: 197 tests using only the standard library, about 30 s. Derivatives are checked by complex step and finite differences, the model against loop formulas from `transformer.tex`, and the sublayers in 258 chains and 31 stacks with 1, 2 and 4 heads.
+- Each test is marked as a law (`@invariant`) or a present choice (`@design`). `test/baseline.json` records the accepted code and values. After a failure, `test/triage.py` compares the two and answers NOT ACCEPTABLE, UNDECIDED or ACCEPTABLE.
+- `test/mutate.py` plants small errors in a scratch copy, to see whether the tests notice them.
+- `README.md`: how to run the tests, and a row in the file table. No project code was changed.
+
+**Checks**
+- The current code passes: 2,147 cases, apart from the two known bugs below.
+- Planted errors, first run: 3,857 in `transformer.py`, `prepare_data.py` and the scripts, 369 not noticed. None of those were in `softmax`, `layer_norm`, `gelu`, `mlp`, `forward`, `cross_entropy`, `backward` or `adam`. Tests were added for the real gaps. Second run, on training, loading, saving, generation in `transformer.py` and the scripts: 1,399 planted, 21 not noticed, of which 16 change nothing visible.
+- 28 realistic changes: 25 got the expected verdict. The other three were reviewed and left as they are.
+- Not covered: `generate.py` and `train_display.py` have tests, but no valid planted-error run. `prepare_data.py` and `gradient_check` were not planted again after tests were added.
+
+**Known bugs in the project code, not fixed** (marked `@known_bug`)
+- `train()` ends with `UnboundLocalError` if Ctrl-C or SIGTERM arrives during the first evaluation, since `best_step` is not set yet.
+- The sparkline in `train_display.py` never draws its tallest bar, because of the `1e-12` in the scaling.
+
+**Next:** fix the two bugs. Commit this entry and the corrections to `test/test_data.py` and `test/test_display.py`, which were made after `a593d84`.

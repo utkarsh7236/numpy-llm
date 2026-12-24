@@ -291,13 +291,13 @@ class Agreement(DisplayCase):
     def test_it_understands_a_stopped_training(self):
         self.set(transformer, layers=(('mlp', 1),), n_heads=1, context_length=4, embedding_dim=4, hidden_dim=4,
                  eval_windows=2, eval_interval=1, batch_size=1, progress_seconds=0)
-        count, forward = itertools.count(), transformer.forward
+        count, adam = itertools.count(), transformer.adam
 
-        def interrupted(tokens, p):
-            if next(count) == 5:  # Two evaluations take four calls.
+        def interrupted(*args):
+            if next(count) == 1:  # The second step, so after the second evaluation.
                 raise Interrupt
-            return forward(tokens, p)
-        self.set(transformer, forward=interrupted)
+            return adam(*args)
+        self.set(transformer, adam=interrupted)
         with contextlib.redirect_stdout(io.StringIO()) as printed, self.handles_interrupts():
             transformer.train(np.ones(50, np.uint8), np.ones(50, np.uint8))
         d = self.feed(printed.getvalue())

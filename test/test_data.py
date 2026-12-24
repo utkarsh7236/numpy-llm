@@ -287,7 +287,7 @@ class Flatten(Case):
         validation loss."""
         self.write_sources()
         (train, val), _ = self.flatten()
-        everything = ([f'User: chat {i}' for i in range(1500)]
+        everything = (list(prepare_data.conversations('x'))
                       + [f'{name} {i} “é”' for name in ('one', 'two') for i in range(1500)])
         parts = []
         for text in (train, val):
