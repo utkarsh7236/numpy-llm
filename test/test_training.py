@@ -4,11 +4,13 @@ import contextlib
 import io
 import itertools
 import json
+import os
 import re
 import runpy
 import signal
 import subprocess
 import sys
+import threading
 import types
 from unittest import mock
 
@@ -87,6 +89,84 @@ class Evaluate(Case):
                 loss = t.evaluate(p, x, y, chunk)
                 self.assertClose(loss, expected)
                 self.assertIs(type(loss), float)
+
+
+class Threads(Case):
+    """Rows of a batch or evaluation chunk shared among threads (n_threads)."""
+
+    @invariant('split_rows')
+    def test_slices_cover_every_row_once(self):
+        for start, n, parts in itertools.product((0, 3), range(1, 20), range(1, 22)):
+            with self.subTest(start=start, rows=n, parts=parts):
+                slices = t.split_rows(start, start + n, parts)
+                self.assertEqual(len(slices), min(parts, n))
+                self.assertEqual([i for s in slices for i in range(s.start, s.stop)],
+                                 list(range(start, start + n)))
+                sizes = [s.stop - s.start for s in slices]
+                self.assertLessEqual(max(sizes) - min(sizes), 1)
+                self.assertGreater(min(sizes), 0)
+
+    @invariant('loss_and_gradients', 'map_rows', 'thread_pool')
+    def test_any_number_of_threads_gives_the_same_gradient(self):
+        """As one pass over the whole batch: exactly with one thread, up to rounding with more,
+        also when the rows do not split evenly or there are more threads than rows."""
+        for dtype, tol in [(np.float64, 1e-12), (np.float32, 1e-5)]:
+            p = self.network(T=6, dtype=dtype)
+            x, y = self.tokens(5, 6), self.tokens(5, 6)
+            logits, cache = t.forward(x, p)
+            expected_loss, dlogits = t.cross_entropy(logits, y)
+            expected = t.backward(dlogits, cache, p)
+            for threads in (1, 2, 3, 5, 8):
+                with self.subTest(dtype=np.dtype(dtype).name, threads=threads):
+                    self.set(t, n_threads=threads)
+                    loss, grads = t.loss_and_gradients(p, x, y)
+                    self.assertEqual(sorted(grads), sorted(expected))
+                    self.assertClose(loss, expected_loss, tol, 'loss')
+                    for name in expected:
+                        self.assertEqual(grads[name].dtype, dtype, name)
+                        self.assertClose(grads[name], expected[name], tol, name)
+                        if threads == 1:
+                            np.testing.assert_array_equal(grads[name], expected[name])
+
+    @invariant('evaluate', 'map_rows', 'thread_pool')
+    def test_threads_do_not_change_the_mean(self):
+        p = self.network()
+        x, y = self.tokens(7, 3), self.tokens(7, 3)
+        expected = np.mean([t.cross_entropy(t.forward(x[i:i+1], p)[0], y[i:i+1])[0] for i in range(7)])
+        for threads, chunk in itertools.product((1, 2, 3, 16), (1, 3, 7, 9)):
+            with self.subTest(threads=threads, chunk=chunk):
+                self.set(t, n_threads=threads)
+                self.assertClose(t.evaluate(p, x, y, chunk), expected)
+
+    @invariant('map_rows', 'thread_pool')
+    def test_an_error_in_a_thread_reaches_the_caller(self):
+        """So a nonfinite value or Ctrl-C still ends training."""
+        self.set(t, n_threads=3)
+
+        def fails(rows):
+            if rows.start == 2:
+                raise Interrupt
+            return rows.start
+        with self.assertRaises(Interrupt):
+            t.map_rows(fails, t.split_rows(0, 6, 3))
+        self.assertEqual(t.map_rows(lambda rows: rows.start, t.split_rows(0, 6, 3)), [0, 2, 4])
+        self.assertIs(t.thread_pool(3), t.thread_pool(3))
+
+    @invariant('map_rows', 'thread_pool')
+    def test_slices_run_at_the_same_time(self):
+        """The point of the threads. With n_threads = 3, three slices have to be in progress
+        at once to pass the barrier; done one after another, the first waits in vain."""
+        for threads in (2, 3):
+            with self.subTest(threads=threads):
+                self.set(t, n_threads=threads)
+                together = threading.Barrier(threads, timeout=10)
+                self.assertEqual(t.map_rows(lambda rows: together.wait() >= 0, t.split_rows(0, 6, threads)),
+                                 [True] * threads)
+        with self.subTest(kind='design'):
+            self.set(t, n_threads=1)
+            on_main = t.map_rows(lambda rows: threading.current_thread() is threading.main_thread(),
+                                 t.split_rows(0, 6, 1))
+            self.assertEqual(on_main, [True])
 
 
 class Train(Case):
@@ -182,6 +262,19 @@ class Train(Case):
             with self.subTest(n=n, interval=interval):
                 self.set(t, n_iterations=n, eval_interval=interval)
                 self.assertEqual(self.train()[1][:, 0].tolist(), expected)
+
+    @invariant('train', 'loss_and_gradients')
+    def test_threads_train_the_same_way(self):
+        """Up to float32 rounding, whether rows split evenly (2 threads) or not (3)."""
+        data = self.rng.integers(256, size=500).astype(np.uint8)
+        alone = self.train(data, data)
+        for threads in (2, 3):
+            with self.subTest(threads=threads):
+                self.set(t, n_threads=threads)
+                shared = self.train(data, data)
+                self.assertClose(shared[1], alone[1], 1e-4, 'loss history')
+                for name in alone[0]:
+                    self.assertClose(shared[0][name], alone[0][name], 1e-3, name)
 
     @invariant('train')
     def test_same_seed_same_run(self):
@@ -446,7 +539,8 @@ class Program(Case):
                 context_length=16, embedding_dim=16, hidden_dim=32, vocab_size=256,
                 dtype=np.dtype(t.dtype).name, batch_size=8, learning_rate=0.01, warmup_steps=5,
                 min_lr_fraction=0.2, n_iterations=60, last_eval_step=60, eval_windows=8, seed=11,
-                best_step=config['best_step'], val_loss=config['val_loss'], data='training/train.txt')
+                threads=seen['n_threads'], best_step=config['best_step'], val_loss=config['val_loss'],
+                data='training/train.txt')
             self.assertEqual(text, json.dumps(expected))
             self.assertEqual(output.splitlines()[-2:], [
                 f"Lowest validation loss at step {config['best_step']}: {config['val_loss']:.4f}",
@@ -458,9 +552,19 @@ class Program(Case):
     @invariant('__main__')
     def test_a_stopped_job_saves_its_weights(self):
         """SIGTERM is what qdel and the walltime limit send."""
+        self.stop_a_job()
+
+    @invariant('__main__', 'n_threads', 'loss_and_gradients', 'thread_pool')
+    def test_a_stopped_job_with_threads_saves_its_weights(self):
+        """The signal reaches the main thread while the others are busy with their rows.
+        TRAIN_THREADS, which train.sh and train.pbs set, is the number of threads."""
+        self.assertEqual(self.stop_a_job(TRAIN_THREADS='3')['threads'], 3)
+
+    def stop_a_job(self, **environment):
         folder = scratch_project(self.folder, **self.settings, n_iterations=1_000_000, text_file='corpus.txt')
         (folder / 'corpus.txt').write_text('The quick brown fox jumps over the lazy dog. ' * 40)
         with subprocess.Popen([sys.executable, '-B', '-u', 'transformer.py'], cwd=folder, text=True,
+                              env={**os.environ, **environment},
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             self.addCleanup(process.kill)
             printed = []
@@ -475,3 +579,4 @@ class Program(Case):
         self.assertTrue((folder / 'loss.png').read_bytes().startswith(b'\x89PNG'))
         with self.subTest(kind='design'):
             self.assertEqual(json.loads(text)['data'], 'corpus.txt')
+        return json.loads(text)

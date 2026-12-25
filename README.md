@@ -73,6 +73,7 @@ Saved as float32, the weights take 13.4 MB.
 ./train.sh local             # train on this machine, save model.npz, then sample the example prompts
 ./train.sh train             # train on this machine and save model.npz only
 ./train.sh watch [job]       # watch a submitted job again (default: your newest one)
+./train_watch_progress.sh [job]   # the same
 ./run.sh                     # load model.npz and chat: type a message, get a reply, repeat
 ./run.sh --raw               # continue each line you type as plain text instead
 ./run.sh --temperature 0.5 --tokens 400
@@ -106,11 +107,12 @@ After changing code, run the tests. They say which failures follow from a delibe
 | Optimizer | Adam; learning rate warms up to 0.001 over 200 steps, then decays along a cosine to 0.0001 |
 | Evaluation | every 500 steps, on the same 512 windows from each split |
 | Data | `train.txt` is read into memory at the start (7.4 GB, about 50 s); `val.txt` is memory-mapped |
-| Time | about 0.9 s/step on the ricky2 login node with 8 threads, plus about 30 s per evaluation, so roughly 10 hours for 35,000 steps; `train.pbs` asks for 24 h (the three-MLP model took 4.8 hours on a compute node) |
+| Threads | 16 threads share each batch and evaluation chunk, one row each (`TRAIN_THREADS`, set by `train.sh` and `train.pbs`), each with a single-threaded OpenBLAS |
+| Time | about 0.31 s/step on a compute node (0.21 s on the ricky2 login node) and 2 s per evaluation, so about 3 hours for 35,000 steps; `train.pbs` asks for 16 cores and 12 h |
 
 The smaller models used a peak learning rate of 0.003. For this one, the first 1,000 steps at 0.003 gave a validation loss of 2.609, against 2.158 at 0.001 (the three-MLP model had 2.479 at the same step), so the peak is now 0.001.
 
-Most of a step is element-wise numpy work (softmax over 4 heads, GELU, LayerNorm), which runs on one core; the matrix products are about a third. `train.sh` and `train.pbs` set two environment variables that make this faster on ricky2. `GLIBC_TUNABLES` keeps freed arrays in the process instead of handing them back to the system, which saves about 15% of a step. `NUMPY_MADVISE_HUGEPAGE=0` stops numpy from requesting huge pages, which made the kernel stall while compacting memory: an evaluation took 239 s with it on and 34 s with it off. The training text is read into memory because 16 random reads a step from Lustre took up to 1.3 s.
+Most of a step is element-wise numpy work (softmax over 4 heads, GELU, LayerNorm), which numpy runs on one core; the matrix products are about a third. So the rows of each batch are split among threads, each running forward and backward on its own rows, and the parts' gradients are averaged, weighted by their share of the rows. numpy releases Python's lock inside its array operations, so the threads run at once. This gives the same gradient as one pass, up to float32 rounding (about 2e-6 relative), and exactly the same with `TRAIN_THREADS=1`. Each thread needs a single-threaded OpenBLAS: threads calling a multithreaded OpenBLAS wait on each other. `train.sh` and `train.pbs` also set two environment variables that make this faster on ricky2. `GLIBC_TUNABLES` keeps freed arrays in the process instead of handing them back to the system, which saves about 15% of a step. `NUMPY_MADVISE_HUGEPAGE=0` stops numpy from requesting huge pages, which made the kernel stall while compacting memory: an evaluation took 239 s with it on and 34 s with it off. The training text is read into memory because 16 random reads a step from Lustre took up to 1.3 s.
 
 ## Results
 
@@ -144,8 +146,9 @@ Assistant: The function of the SFF a read in communis constection in to applicat
 | `generate.py` | Loads `model.npz` and samples text. |
 | `prepare_data.py` | Downloads both datasets and writes `training/train.txt` and `training/val.txt`. |
 | `train.sh` | Creates the venv and data, then submits `train.pbs` to PBS and watches it. `./train.sh local` trains on this machine and samples the example prompts instead. |
+| `train_watch_progress.sh` | Watches a PBS training job live; the same as `./train.sh watch [job]`. |
 | `train_display.py` | Draws training live, for `train.sh` and for a PBS job's log. |
-| `train.pbs` | PBS job for ricky2: 8 cores, 16 GB, 24 h on `jupiterq`; streams output to `train.<job>.log`. |
+| `train.pbs` | PBS job for ricky2: 16 cores, 16 GB, 12 h on `jupiterq`; streams output to `train.<job>.log`. |
 | `run.sh` | Loads `model.npz` and replies to typed messages, one at a time. |
 | `transformer.tex`, `transformer.pdf` | The math, matching `transformer.py`. |
 | `test/` | Tests of all of the code, with a verdict on which failures are acceptable after a change. Start with `test/README.md`. |

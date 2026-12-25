@@ -17,6 +17,8 @@ import math
 import os
 import signal
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 import numpy as np
 
@@ -48,6 +50,12 @@ model_file = Path(__file__).with_name('model.npz')
 # Seconds between progress lines while training (0: none). train.sh and train.pbs set
 # TRAIN_PROGRESS so that train_display.py can draw a progress bar between evaluations.
 progress_seconds = float(os.environ.get('TRAIN_PROGRESS', 0))
+# Threads that share the rows of each training batch and evaluation chunk. numpy releases
+# Python's lock inside its array operations, so the threads run at once; one thread alone
+# leaves the element-wise work (softmax, GELU, LayerNorm), most of a step, on one core.
+# Give each thread one BLAS thread (OPENBLAS_NUM_THREADS=1): threads calling a multithreaded
+# OpenBLAS wait on each other. train.sh and train.pbs set both (see notes.md, 2026-12-24).
+n_threads = int(os.environ.get('TRAIN_THREADS', 1))
 
 
 def encode(text):
@@ -203,11 +211,57 @@ def cross_entropy(logits, y):
     return loss, (np.exp(log_probs) - targets) / y.size  # softmax minus one-hot targets
 
 
+def split_rows(start, stop, parts):
+    """Split rows start..stop into at most `parts` slices whose sizes differ by at most one."""
+    parts = max(1, min(parts, stop - start))
+    bounds = [start + (stop - start) * k // parts for k in range(parts + 1)]
+    return [slice(a, b) for a, b in zip(bounds, bounds[1:])]
+
+
+@lru_cache(maxsize=None)
+def thread_pool(threads):
+    """One pool per thread count, kept for the whole run."""
+    return ThreadPoolExecutor(threads, thread_name_prefix='rows')
+
+
+def map_rows(f, row_slices):
+    """f applied to each slice of rows, on n_threads threads at once."""
+    if n_threads <= 1 or len(row_slices) == 1:
+        return [f(rows) for rows in row_slices]
+    return list(thread_pool(n_threads).map(f, row_slices))
+
+
 def evaluate(p, x, y, chunk=64):
-    """Mean cross-entropy over many windows, in chunks to bound memory."""
-    total = sum(float(cross_entropy(forward(x[i:i+chunk], p)[0], y[i:i+chunk])[0]) * y[i:i+chunk].size
-                for i in range(0, len(x), chunk))
+    """Mean cross-entropy over many windows, in chunks to bound memory.
+
+    The threads share each chunk, so memory stays that of one chunk.
+    """
+    def summed_loss(rows):
+        return float(cross_entropy(forward(x[rows], p)[0], y[rows])[0]) * y[rows].size
+    total = 0
+    for i in range(0, len(x), chunk):
+        total += sum(map_rows(summed_loss, split_rows(i, min(i + chunk, len(x)), n_threads)))
     return total / y.size
+
+
+def loss_and_gradients(p, x, y):
+    """Mean cross-entropy of a batch and its gradient, with the rows shared among threads.
+
+    Each thread runs forward and backward on its own rows. Weighting each part by its
+    share of the rows gives the mean over the batch: the same as one pass, up to rounding.
+    """
+    def part(rows):
+        logits, cache = forward(x[rows], p)
+        loss, dlogits = cross_entropy(logits, y[rows])
+        return loss, backward(dlogits, cache, p)
+    row_slices = split_rows(0, len(x), n_threads)
+    results = map_rows(part, row_slices)
+    if len(results) == 1:
+        return results[0]
+    weights = [(rows.stop - rows.start) / len(x) for rows in row_slices]
+    loss = sum(w * loss for w, (loss, _) in zip(weights, results))
+    grads = {name: sum(w * g[name] for w, (_, g) in zip(weights, results)) for name in results[0][1]}
+    return loss, grads
 
 
 def outer_sum(left, right):
@@ -371,9 +425,7 @@ def train(train_data, val_data):
             if step == n_iterations:
                 break
             x, y = get_batch(train_data, rng)
-            logits, cache = forward(x, p)
-            loss, dlogits = cross_entropy(logits, y)
-            grads = backward(dlogits, cache, p)
+            loss, grads = loss_and_gradients(p, x, y)
             if not np.isfinite(loss) or not all(np.isfinite(g).all() for g in grads.values()):
                 raise FloatingPointError(f'Nonfinite loss or gradient at step {step}')
             p, m, v = adam(p, grads, m, v, step + 1)
@@ -461,6 +513,7 @@ if __name__ == '__main__':
                 learning_rate=learning_rate, warmup_steps=warmup_steps,
                 min_lr_fraction=min_lr_fraction, n_iterations=n_iterations,
                 last_eval_step=int(history[-1, 0]), eval_windows=eval_windows, seed=seed,
+                threads=n_threads,
                 best_step=int(best_step), val_loss=float(best_loss),
                 data=str(text_file) if text_file else 'training/train.txt')
     save_model(model_file, params, info)

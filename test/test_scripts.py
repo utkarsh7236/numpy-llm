@@ -1,4 +1,4 @@
-"""run.sh, train.sh and train.pbs, with stand-ins for python, pip and qsub.
+"""run.sh, train.sh, train_watch_progress.sh and train.pbs, with stand-ins for python, pip and qsub.
 
 Nothing is installed, submitted or trained: the stand-ins only note how they were called."""
 
@@ -134,8 +134,27 @@ class Train(ScriptCase):
         self.recorded(settings=self.train('train')[1])
 
     @design('train.sh')
+    def test_thread_settings(self):
+        """16 threads with a single-threaded OpenBLAS each, for training here only."""
+        self.program(self.project / '.venv/bin/python',
+                     'echo "$TRAIN_THREADS $OPENBLAS_NUM_THREADS $OMP_NUM_THREADS"')
+        self.assertEqual(self.train('train')[1], '16 1 1\n')
+        self.assertEqual(self.train('train', TRAIN_THREADS='4')[1], '4 1 1\n')
+
+    @design('train.sh')
     def test_sampling_replaces_the_shell(self):
         self.assertReplacesTheShell('project/train.sh', 'local')
+
+
+class Watch(ScriptCase):
+    @design('train_watch_progress.sh')
+    def test_watches_the_given_or_newest_job(self):
+        script = 'project/train_watch_progress.sh'
+        watch = 'python -I train_display.py watch'
+        for arguments, call in [([], watch), (['49001'], f'{watch} 49001')]:
+            with self.subTest(arguments=arguments):
+                status, _, calls = self.run_script(script, *arguments)
+                self.assertEqual((status, [c.strip() for c in calls]), (0, [call]))
 
 
 class Run(ScriptCase):
@@ -188,16 +207,17 @@ class Job(ScriptCase):
     @design('train.pbs')
     def test_settings_for_the_program(self):
         self.program(self.project / '.venv/bin/python', 'echo "python $*" >> "$CALLS"\nenv')
-        names = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MPLBACKEND', 'TRAIN_PROGRESS', 'GLIBC_TUNABLES',
-                 'NUMPY_MADVISE_HUGEPAGE')
-        for cores, threads in [({'NCPUS': '6'}, '6'), ({}, '8')]:
+        names = ('TRAIN_THREADS', 'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MPLBACKEND', 'TRAIN_PROGRESS',
+                 'GLIBC_TUNABLES', 'NUMPY_MADVISE_HUGEPAGE')
+        for cores, threads in [({'NCPUS': '6'}, '6'), ({}, '16')]:
             with self.subTest(cores=cores):
                 status, _, calls = self.submit(**cores)
                 self.assertEqual((status, calls), (0, ['python -u transformer.py']))
                 log = (self.project / 'train.777.log').read_text()
                 found = dict(line.split('=', 1) for line in log.splitlines()[1:])
-                self.assertEqual([found[name] for name in names[:2]], [threads] * 2)
-                self.recorded(settings={name: found[name] for name in names[2:]})
+                # One thread per core, each with a single-threaded OpenBLAS.
+                self.assertEqual([found[name] for name in names[:3]], [threads, '1', '1'])
+                self.recorded(settings={name: found[name] for name in names[3:]})
 
     @invariant('train.pbs', 'train_display.job_line')
     def test_display_understands_its_first_line(self):

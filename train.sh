@@ -27,6 +27,12 @@ prepare() {
     fi
 }
 display() { .venv/bin/python -I train_display.py "$@"; }
+# Train here with 16 threads sharing each batch, each with a single-threaded OpenBLAS
+# (see train.pbs). TRAIN_THREADS set in the environment wins.
+train_here() {
+    TRAIN_THREADS="${TRAIN_THREADS:-16}" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+        .venv/bin/python -I train_display.py run
+}
 
 submit() {
     prepare
@@ -43,8 +49,8 @@ submit() {
 case "${1:-submit}" in
     submit) [ $# -gt 0 ] && shift; submit "$@" ;;
     -*) submit "$@" ;;
-    local) prepare; display run; exec .venv/bin/python generate.py --tokens 2000 ;;
-    train) prepare; display run ;;
+    local) prepare; train_here; exec .venv/bin/python generate.py --tokens 2000 ;;
+    train) prepare; train_here ;;
     watch) shift; display watch "$@" ;;
     *) echo "Usage: ./train.sh [submit] [qsub options] | local | train | watch [job]    (to chat with a trained model: ./run.sh)" >&2; exit 2 ;;
 esac

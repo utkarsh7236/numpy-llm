@@ -3,13 +3,13 @@
 # creates .venv and training/ on the login node (compute nodes do not download).
 # Output streams to train.<job number>.log in this folder. If the job is
 # stopped (qdel or walltime), the best weights so far are still saved.
-# The four-block model takes about 0.9 s a step on the ricky2 login node, so 35,000
-# steps need roughly 10 h there; the walltime leaves room for a slower or busier node.
-# Memory: train.txt is read into RAM (7.4 GB), and training peaks near 10 GB.
+# With 16 threads sharing each batch, the four-block model took about 0.2 s a step on the
+# ricky2 login node, so 35,000 steps need roughly 2-3 h; the walltime leaves room for a
+# slower or busier node. Memory: train.txt is read into RAM (7.4 GB); see notes.md.
 #PBS -N numpy-llm
 #PBS -q jupiterq
-#PBS -l select=1:ncpus=8:mem=16gb
-#PBS -l walltime=24:00:00
+#PBS -l select=1:ncpus=16:mem=16gb
+#PBS -l walltime=12:00:00
 #PBS -j oe
 
 set -eu
@@ -21,10 +21,12 @@ if [ ! -x .venv/bin/python ] || [ ! -f training/train.txt ]; then
     exit 1
 fi
 
-# numpy's OpenBLAS starts one thread per core on the node (80) unless told
-# otherwise. Match the cores PBS gave the job; past 8, a step gets no faster.
-threads="${NCPUS:-8}"
-export OPENBLAS_NUM_THREADS="$threads" OMP_NUM_THREADS="$threads"
+# One thread per core PBS gave the job, each training its share of the batch
+# (TRAIN_THREADS in transformer.py). Each needs a single-threaded OpenBLAS: by default
+# OpenBLAS starts one thread per core on the node (80), and several Python threads
+# calling a multithreaded OpenBLAS wait on each other.
+threads="${NCPUS:-16}"
+export TRAIN_THREADS="$threads" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export MPLBACKEND=Agg
 # numpy makes a new array for every intermediate result. Keeping freed blocks of up to
 # 32 MB in the process, instead of handing them back to the system to be faulted in and

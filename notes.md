@@ -33,9 +33,10 @@ Utkarsh plans to port the code to JAX (stated 2026-12-24). Until then, write mod
 - Parameters: **3,346,944** = `(C+T)d` 131,072 + `16d²` 1,048,576 + `8dh` 2,097,152 + `18d` 4,608 (LayerNorm) + `dC` 65,536. 13.4 MB as float32.
 - Precision: float32 weights and arithmetic. The derivative check runs in float64 on a tiny network.
 - Data: `training/train.txt` (7.38 GB) and `training/val.txt` (0.81 GB), built by `prepare_data.py` from one million instruction conversations (see 2026-12-20) and 664K astrophysics documents (see 2026-12-21, astrophysics data). About 55% of the bytes are astrophysics. `load_splits` reads `train.txt` into memory at the start (48 s from Lustre on 2026-12-24) and memory-maps `val.txt`.
-- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.001 over 200 steps (0.003 until 2026-12-24), then follows a cosine down to 0.0001. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. About 0.9 s/step and 30 s per evaluation on the ricky2 login node (8 threads), so roughly 10 h; `train.pbs` asks for 24 h. Needs `GLIBC_TUNABLES` and `NUMPY_MADVISE_HUGEPAGE=0`, which `train.sh` and `train.pbs` set (see 2026-12-24).
+- Training: Adam, batch 16, 35,000 steps; learning rate warms up linearly to 0.001 over 200 steps (0.003 until 2026-12-24), then follows a cosine down to 0.0001. Every 500 steps, evaluate on the same 512 windows per split and keep the best-validation weights. 16 threads share each batch and evaluation chunk (`TRAIN_THREADS`, one OpenBLAS thread each; see 2026-12-24, threads). About 0.31 s/step on a compute node (0.21 s on the login node) and 2 s per evaluation, so about 3 h; `train.pbs` asks for 16 cores and 12 h. Needs `GLIBC_TUNABLES` and `NUMPY_MADVISE_HUGEPAGE=0`, which `train.sh` and `train.pbs` set (see 2026-12-24).
 - Saved model: `model.npz` (one array per weight, plus `config`, a JSON record of hyperparameters, best step and loss). `config` also records the layer order, heads and activation; `load_model` refuses a file whose record differs from the code. `generate.py` loads it to sample, with no retraining.
-- Run: `./train.sh` (train, then sample), `./train.sh train`, `./train.sh submit` (PBS on ricky2, then watch it), `./train.sh watch [job]`, `./run.sh` (chat with `model.npz`). Training is drawn live by `train_display.py`. Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
+- Run: `./train.sh` (train, then sample), `./train.sh train`, `./train.sh submit` (PBS on ricky2, then watch it), `./train.sh watch [job]` or `./train_watch_progress.sh [job]`, `./run.sh` (chat with `model.npz`). Training is drawn live by `train_display.py`. Creates `.venv` and the training data if missing. Sampling defaults to 2,000 bytes.
+- Running: PBS job 49001 (started 2026-12-24 20:41 EST on tpb213, 16 threads), the first full run of the four-block model. It overwrites `model.npz` and `loss.png` when it ends.
 - Latest result: `model.npz` is the **previous** three-MLP model (tanh, float64, 624,128 parameters; PBS job 48056, 2026-12-23/24): 1.4154 nats/byte (perplexity 4.12) on the in-training 512 windows of the mixed `val.txt`, best at step 34,000 of 35,000, in 4.8 h on tpb204. It is committed in `7715e73`. The current code cannot load it; the four-block model has not been fully trained.
 
 ## Log
@@ -388,3 +389,45 @@ Sanity run (ricky2 login node, 8 threads, real data, `n_iterations = 1500` so th
 - The sparkline in `train_display.py` never draws its tallest bar, because of the `1e-12` in the scaling.
 
 **Next:** fix the two bugs. Commit this entry and the corrections to `test/test_data.py` and `test/test_display.py`, which were made after `a593d84`.
+
+### 2026-12-24: batch rows shared among 16 threads (Claude)
+
+**Asked:** is the job parallel wherever it can be? Then: stop the running job, parallelize for 16 cores, run the tests, resubmit.
+
+**Why:** numpy runs element-wise work (softmax, GELU, LayerNorm), about 60% of a step, on one core; only the matrix products used the job's 8 BLAS threads. Benchmark on the ricky2 login node, full-size model, random tokens, B = 16:
+
+| Setup | s/step |
+|---|---|
+| 1 thread × 8 BLAS threads (before) | 0.85 |
+| 2 × 4 | 0.58 |
+| 4 × 2 | 0.67 |
+| 4 × 4 | 0.47 |
+| 8 × 2 | 0.70 |
+| **8 × 1** | **0.23** |
+| **16 × 1** | **0.19** (0.21 with the final code) |
+
+Several Python threads calling a multithreaded OpenBLAS wait on each other, so each thread must have one BLAS thread. Evaluation of 512 windows: 14.6 s before, 4.0 s with 8 threads, 1.8 s with 16.
+
+**Changes**
+- `transformer.py`: new setting `n_threads` from `TRAIN_THREADS` (default 1). New `split_rows` (contiguous slices whose sizes differ by at most one), `thread_pool` (one `ThreadPoolExecutor` per count, cached), `map_rows` (runs on the main thread when there is one slice or one thread), and `loss_and_gradients` (each thread does forward, cross-entropy and backward on its rows; losses and gradients are averaged with weights rows/B). `train` calls `loss_and_gradients`; `evaluate` splits each 64-window chunk among the threads, so memory stays that of one chunk. `model.npz`'s `config` records `threads`. The model functions are untouched (JAX rule): the threads live outside them, and under JAX `jit`/`vmap` would replace them.
+- `train.pbs`: `ncpus=16`, walltime 24 h → 12 h; sets `TRAIN_THREADS=$NCPUS` (default 16) and `OPENBLAS_NUM_THREADS=OMP_NUM_THREADS=1`.
+- `train.sh`: `./train.sh train` and `local` set `TRAIN_THREADS` (default 16, an existing value wins) and one BLAS thread for training only; sampling with `generate.py` keeps its BLAS threads.
+- Tests: new `test_training.Threads` (slices cover each row once; gradients and loss equal one pass for 1, 2, 3, 5, 8 threads in float64 and float32, bit-identical with 1; `evaluate` unchanged for threads × chunks; errors and Ctrl-C in a thread reach the caller; slices run at the same time, checked with a barrier), `Train.test_threads_train_the_same_way` (2 and 3 threads), `Program.test_a_stopped_job_with_threads_saves_its_weights` (SIGTERM with `TRAIN_THREADS=3`, `config` records 3), `test_scripts.Train.test_thread_settings`; `Job.test_settings_for_the_program` and the `config` expectation updated. `baseline.json` accepted with `--intended __main__ train.pbs train.sh train evaluate`.
+- `README.md`: Training table (threads, time) and the speed paragraph; `train.pbs` row. `transformer.tex`/`.pdf` unchanged: the gradient is the same mean over the batch.
+
+**Checks** (in `numpy-llm/`)
+- Full size, 16 threads: loss within 4.8e-7 and gradients within 2.2e-6 (relative) of one pass, all float32; with 1 thread, identical. Evaluation within 6e-8. Peak RSS 4.2 GB without `train.txt`, so about 11.6 GB with it (job asks for 16 GB).
+- Test suite: 205 tests, 2,982 cases, 30 s: all pass but the 2 known bugs.
+- Planted errors in `split_rows`, `thread_pool`, `map_rows`, `loss_and_gradients`, `evaluate`, `n_threads`: 294 planted, 20 not noticed after the two tests added for gaps (`TRAIN_THREADS` misspelt; work silently serial). The 20 change nothing visible (`len(x)` ↔ `len(y)`, argument order in `min`/`max`, serial vs pool path for one slice, thread-name prefix, `lru_cache` size), except a pool without its thread count, which still runs in parallel.
+- Job 48989 (8 threads, old code, started 20:18 EST) was stopped with `qdel` at step 156; it saved its step-0 weights over `model.npz`, and `model.npz` and `loss.png` were restored from git.
+- **Job 49001** submitted at 20:41 EST, running on tpb213 with 16 CPUs: 0.31 s/step on the compute node (slower than the login node's 0.21 s), so about 3 h. Validation 2.6295 at step 500, matching the single-thread learning-rate run (2.630).
+
+**Next:** when job 49001 ends, compare with job 48056 and the learning-rate runs (step 1,000 should be near 2.158), regenerate `results.txt`, and commit. The two known bugs are still open.
+
+### 2026-12-24: `train_watch_progress.sh` (Claude)
+
+**Asked:** a script to view training progress, named `train_watch_progress.sh`.
+
+- New `train_watch_progress.sh [job]`: runs `./train.sh watch [job]` (evaluation table, progress bar, time left; newest numpy-llm job if no number is given). Ctrl-C stops watching, not the job.
+- `test/test_scripts.py`: `Watch.test_watches_the_given_or_newest_job`; baseline accepted with `--intended train_watch_progress.sh`. `README.md`: run commands and file table.
+- **Checks:** test suite 206 tests, 2,984 cases: all pass but the 2 known bugs.
